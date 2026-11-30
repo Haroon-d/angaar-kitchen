@@ -1,3 +1,29 @@
+-- The PostgreSQL application schema also depends on service-charge settings.
+-- These fields were introduced in the Supabase migration stream but were not
+-- present in the production Neon database restored for this migration run.
+ALTER TABLE public.branches
+  ADD COLUMN IF NOT EXISTS service_charge_enabled boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS service_charge_rate numeric(5, 2) NOT NULL DEFAULT 0;
+--> statement-breakpoint
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_constraint
+    WHERE conname = 'branches_service_charge_rate_check'
+      AND conrelid = 'public.branches'::regclass
+  ) THEN
+    ALTER TABLE public.branches
+      ADD CONSTRAINT branches_service_charge_rate_check
+      CHECK (service_charge_rate >= 0 AND service_charge_rate <= 100);
+  END IF;
+END;
+$$;
+--> statement-breakpoint
+ALTER TABLE public.orders
+  ADD COLUMN IF NOT EXISTS service_charge_total numeric(12, 2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS service_charge_rate_snapshot numeric(5, 2) NOT NULL DEFAULT 0;
+--> statement-breakpoint
 CREATE TABLE "stations" (
   "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
   "branch_id" uuid NOT NULL,

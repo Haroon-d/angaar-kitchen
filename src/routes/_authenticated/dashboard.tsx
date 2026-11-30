@@ -105,7 +105,8 @@ function DashboardPage() {
   const todayQ = useQuery({
     queryKey: ["dashboard-today", branch?.id, startDate, endDate, businessDayStart],
     enabled: !!branch && (!postgresEnabled || !!session),
-    refetchInterval: endDate === todayValue ? 15_000 : false,
+    staleTime: 30_000,
+    refetchInterval: startDate === todayValue && endDate === todayValue ? 60_000 : false,
     refetchOnWindowFocus: true,
     queryFn: async () => {
       const bounds = businessDateRangeUtcBounds(startDate, endDate, businessDayStart);
@@ -548,7 +549,7 @@ function UsageTable({
             <tbody>
               {rows.map((row) => (
                 <tr
-                  key={`${row.report_type}-${row.item_id ?? row.item_name}`}
+                  key={`${row.report_type}-${row.item_id ?? row.item_name}-${row.category ?? "uncategorized"}-${row.item_name}`}
                   className="border-t border-border/50"
                 >
                   <td className="min-w-[180px] px-3 py-2">

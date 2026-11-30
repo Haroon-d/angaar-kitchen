@@ -143,16 +143,14 @@ function MenuPage() {
         <StationManagement branchId={branch.id} categories={catsQ.data ?? []} />
       )}
 
-      {isPostgresAuthEnabled() &&
-        activeCat &&
-        (activeCat === UNCATEGORIZED || catsQ.data?.some((category: any) => category.id === activeCat)) && (
-          <BulkCategoryItems
-            key={activeCat}
-            branchId={branch.id}
-            categories={catsQ.data ?? []}
-            activeCategoryId={activeCat}
-          />
-        )}
+      {isPostgresAuthEnabled() && (
+        <BulkCategoryItems
+          key={activeCat ?? "__all_items__"}
+          branchId={branch.id}
+          categories={catsQ.data ?? []}
+          activeCategoryId={activeCat}
+        />
+      )}
 
       <div className="grid min-w-0 gap-6 lg:grid-cols-[260px_minmax(0,1fr)]">
         <Card className="min-w-0">

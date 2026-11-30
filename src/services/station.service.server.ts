@@ -221,14 +221,15 @@ export async function moveMenuItemsToCategory(
     const itemsToMove = selectedItems
       .filter((item) => item.categoryId !== categoryId)
       .map((item) => item.id);
-    if (!itemsToMove.length) return { moved: 0 };
+    if (!itemsToMove.length) return { moved: 0, unchanged: selectedItems.length };
 
-    await tx
+    const updated = await tx
       .update(menuItems)
       .set({ categoryId, updatedAt: new Date() })
-      .where(and(eq(menuItems.branchId, branchId), inArray(menuItems.id, itemsToMove)));
+      .where(and(eq(menuItems.branchId, branchId), inArray(menuItems.id, itemsToMove)))
+      .returning({ id: menuItems.id });
 
-    return { moved: itemsToMove.length };
+    return { moved: updated.length, unchanged: selectedItems.length - updated.length };
   });
 }
 

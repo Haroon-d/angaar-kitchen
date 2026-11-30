@@ -148,10 +148,30 @@ export async function authenticateWithPassword(emailInput: string, password: str
   } catch (error) {
     if (!(error instanceof DrizzleQueryError)) throw error;
 
-    console.error(
-      "Password sign-in database query failed:",
-      error.cause instanceof Error ? error.cause.message : "Unknown database error",
-    );
+    const cause = error.cause;
+    const databaseError =
+      cause && typeof cause === "object"
+        ? (cause as {
+            name?: unknown;
+            code?: unknown;
+            message?: unknown;
+            detail?: unknown;
+            schema?: unknown;
+            table?: unknown;
+            column?: unknown;
+          })
+        : undefined;
+
+    // Keep diagnostics useful without logging SQL parameters, passwords, or row data.
+    console.error("Password sign-in database query failed:", {
+      name: databaseError?.name ?? "UnknownDatabaseError",
+      code: databaseError?.code ?? null,
+      message: databaseError?.message ?? null,
+      detail: databaseError?.detail ?? null,
+      schema: databaseError?.schema ?? null,
+      table: databaseError?.table ?? null,
+      column: databaseError?.column ?? null,
+    });
     throw new Error(
       "Sign-in is temporarily unavailable. Check the database connection and try again.",
     );

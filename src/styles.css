@@ -219,59 +219,55 @@
   }
 }
 
-/* Dashboard reference layout: a warm, high-contrast finance workspace. The
-   palette is scoped so the rest of the authenticated app keeps its dark theme. */
+/* Dashboard uses the same charcoal and ember palette as the navigation. */
 .ak-dashboard {
-  --background: oklch(0.975 0.012 78);
-  --foreground: oklch(0.19 0.018 255);
-  --card: oklch(0.995 0.004 78);
-  --card-foreground: oklch(0.19 0.018 255);
-  --popover: oklch(0.995 0.004 78);
-  --popover-foreground: oklch(0.19 0.018 255);
-  --primary: oklch(0.39 0.17 19);
-  --primary-foreground: oklch(0.99 0.004 78);
-  --secondary: oklch(0.94 0.025 72);
-  --secondary-foreground: oklch(0.25 0.03 48);
-  --muted: oklch(0.95 0.012 78);
-  --muted-foreground: oklch(0.48 0.018 255);
-  --accent: oklch(0.9 0.06 72);
-  --accent-foreground: oklch(0.24 0.03 48);
-  --success: oklch(0.53 0.13 153);
-  --success-foreground: oklch(0.99 0.004 78);
+  --background: oklch(0.15 0.012 45);
+  --foreground: oklch(0.96 0.012 75);
+  --card: oklch(0.205 0.012 45);
+  --card-foreground: oklch(0.96 0.012 75);
+  --popover: oklch(0.22 0.012 45);
+  --popover-foreground: oklch(0.96 0.012 75);
+  --primary: oklch(0.7 0.17 42);
+  --primary-foreground: oklch(0.16 0.018 42);
+  --secondary: oklch(0.27 0.012 45);
+  --secondary-foreground: oklch(0.94 0.014 75);
+  --muted: oklch(0.25 0.012 45);
+  --muted-foreground: oklch(0.74 0.016 75);
+  --accent: oklch(0.3 0.03 42);
+  --accent-foreground: oklch(0.97 0.012 75);
+  --success: oklch(0.72 0.14 153);
+  --success-foreground: oklch(0.16 0.02 153);
   --warning: oklch(0.72 0.15 72);
   --warning-foreground: oklch(0.2 0.02 48);
-  --border: oklch(0.89 0.015 72);
-  --input: oklch(0.89 0.015 72);
-  --ring: oklch(0.53 0.12 25);
-  background: oklch(0.975 0.012 78);
+  --border: oklch(0.34 0.014 45);
+  --input: oklch(0.34 0.014 45);
+  --ring: oklch(0.7 0.17 42);
+  background: oklch(0.15 0.012 45);
   color: var(--foreground);
 }
 
 .ak-dashboard .rounded-lg.border {
   border-radius: 0.8rem;
-  box-shadow: 0 2px 10px -7px oklch(0.3 0.025 45 / 0.28);
+  box-shadow: 0 8px 22px -16px oklch(0 0 0 / 0.85);
+  border-color: oklch(0.34 0.014 45);
 }
 
 .ak-dashboard .dashboard-cost-selector {
-  background: oklch(0.99 0.006 78 / 0.94);
-}
-
-.ak-dashboard .dashboard-cost-selector {
-  border-color: oklch(0.82 0.07 68 / 0.55);
-  background: oklch(0.95 0.035 72 / 0.55);
+  border-color: oklch(0.48 0.08 42 / 0.75);
+  background: linear-gradient(100deg, oklch(0.24 0.026 42), oklch(0.2 0.012 45));
 }
 
 .ak-dashboard-kpis > :first-child.dashboard-stat,
 .ak-dashboard-kpis > :first-child > .dashboard-stat {
-  border-color: oklch(0.39 0.17 19);
-  background: linear-gradient(135deg, oklch(0.42 0.17 19), oklch(0.34 0.15 18));
+  border-color: oklch(0.62 0.18 28);
+  background: linear-gradient(135deg, oklch(0.43 0.17 24), oklch(0.32 0.13 20));
   color: white;
   box-shadow: 0 8px 18px -14px oklch(0.3 0.16 19 / 0.75);
 }
 
 .ak-dashboard-kpis > :first-child.dashboard-stat .text-muted-foreground,
 .ak-dashboard-kpis > :first-child > .dashboard-stat .text-muted-foreground {
-  color: oklch(0.94 0.025 78 / 0.8);
+  color: oklch(0.91 0.02 75 / 0.82);
 }
 
 .ak-dashboard-kpis > :first-child.dashboard-stat .bg-secondary,
@@ -296,11 +292,28 @@
 }
 
 .ak-dashboard .recharts-cartesian-grid line {
-  stroke: oklch(0.87 0.012 75);
+  stroke: oklch(0.34 0.014 45);
 }
 
 .ak-dashboard .recharts-text {
-  fill: oklch(0.4 0.018 255);
+  fill: oklch(0.78 0.014 75);
+}
+
+.ak-dashboard .recharts-legend-item-text {
+  color: oklch(0.88 0.014 75) !important;
+}
+
+.ak-dashboard .recharts-default-tooltip {
+  border: 1px solid oklch(0.38 0.014 45) !important;
+  border-radius: 0.65rem !important;
+  background: oklch(0.21 0.012 45 / 0.98) !important;
+  color: oklch(0.96 0.012 75) !important;
+  box-shadow: 0 12px 28px -18px oklch(0 0 0 / 0.9);
+}
+
+.ak-dashboard .recharts-tooltip-label,
+.ak-dashboard .recharts-tooltip-item {
+  color: oklch(0.96 0.012 75) !important;
 }
 
 @media (max-width: 640px) {

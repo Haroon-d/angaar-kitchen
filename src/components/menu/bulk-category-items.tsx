@@ -34,10 +34,10 @@ export function BulkCategoryItems({
 }: {
   branchId: string;
   categories: Category[];
-  activeCategoryId: string;
+  activeCategoryId: string | null;
 }) {
   const queryClient = useQueryClient();
-  const [targetCategoryId, setTargetCategoryId] = useState(activeCategoryId);
+  const [targetCategoryId, setTargetCategoryId] = useState(activeCategoryId ?? "");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [search, setSearch] = useState("");
   const [isMoving, setIsMoving] = useState(false);
@@ -81,11 +81,22 @@ export function BulkCategoryItems({
         queryClient.invalidateQueries({ queryKey: ["items", branchId] }),
         queryClient.invalidateQueries({ queryKey: ["items-all", branchId] }),
       ]);
-      toast.success(
-        targetCategoryId === UNCATEGORIZED
-          ? `${result.moved} menu item${result.moved === 1 ? "" : "s"} removed from categor${result.moved === 1 ? "y" : "ies"} and kept in All items.`
-          : `${result.moved} menu item${result.moved === 1 ? "" : "s"} moved.`,
-      );
+      const destination = targetCategoryId === UNCATEGORIZED
+        ? "All items (uncategorized)"
+        : categoryNameById.get(targetCategoryId) ?? "the selected category";
+      if (result.moved === 0) {
+        toast.message(
+          `No items moved. ${result.unchanged} selected item${result.unchanged === 1 ? " is" : "s are"} already in ${destination}.`,
+        );
+      } else if (targetCategoryId === UNCATEGORIZED) {
+        toast.success(
+          `${result.moved} menu item${result.moved === 1 ? "" : "s"} removed from categor${result.moved === 1 ? "y" : "ies"} and kept in All items.`,
+        );
+      } else {
+        toast.success(
+          `${result.moved} menu item${result.moved === 1 ? "" : "s"} moved to ${destination}.${result.unchanged ? ` ${result.unchanged} already there.` : ""}`,
+        );
+      }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not move selected menu items.");
     } finally {
@@ -101,7 +112,8 @@ export function BulkCategoryItems({
             <CardTitle className="text-base">Organize menu items</CardTitle>
             <p className="mt-1 text-sm text-muted-foreground">
               Select items from anywhere in the menu, move them to a category, or remove their
-              category assignment. Removed items stay available under All items. Move up to 100 at a time.
+              category assignment. Removed items stay available under All items. A category assigned
+              to a station routes future sales there. Move up to 100 at a time.
             </p>
           </div>
           <Badge variant="outline">{selectedIds.size} selected</Badge>

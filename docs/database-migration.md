@@ -19,32 +19,33 @@ Drizzle. Until cutover, Supabase remains the live source of truth.
   it until the migration history and live schema have been reconciled and a verified recovery
   backup exists.
 
-## Current Preview Status
-
-- The active local preview is wired to an isolated disposable PostgreSQL restore, not the original
-  restaurant database and not a live-synced source.
-- The Supabase/Neon preview and cutover notes below record earlier work. Use the current
-  reconciliation section below for the latest local database findings.
-- Do not run another import or replace the disposable preview database without preserving its
-  current state and confirming the intended source and target.
-
 ## Restaurant Database Reconciliation (2026-11-30)
 
-- The local restaurant database remains unchanged. Its migration history contains `0000`–`0005`,
-  while the schema already contains a number of later objects. Do not run `db:migrate`, `db:push`,
-  or direct migration SQL against it until the history and existing objects are reconciled.
-- A verified backup was restored into isolated disposable PostgreSQL databases. Migrations
-  `0006`–`0019` and `0021`–`0024` were applied there in separate transactions. Migration `0020`
-  was not replayed because its legacy schema objects were already present. The migration-history
-  table was not changed; rollback was not tested.
-- The restored copy has 146 orders, 405 order lines, 145 payments, 110 expenses, 104 menu items,
-  and 13 categories. It has no station setup or linked station expenses. All 405 historic order
-  lines lack category/station snapshots, and current menu items have no legacy station tags. Do
-  not infer historic attribution from current menu categories.
-- The local preview at `http://127.0.0.1:8080` uses this disposable copy. It is not live-synced.
-- Production migration history repair, the inventory cost-layer discrepancy, a reviewed rollback
-  procedure, and an approved policy for any historical accounting allocation remain open release
-  gates. No production database write or deployment has been performed.
+- Hostinger production is configured to use the Neon project's `main` branch. The owner reports
+  that the Hostinger and Vercel addresses show the same current restaurant data. The local preview
+  at `http://127.0.0.1:8081` uses the isolated Neon branch `angaar-staging`, copied from `main`.
+- Production Neon `main` is PostgreSQL 17.12, database `neondb`. Its migration history contains
+  `0000`–`0019`; migrations `0020`–`0024` have not been applied to production. Do not run
+  `db:migrate`, `db:push`, or direct migration SQL against `main` before independent review of the
+  migration sequence, backup/recovery plan, and authorization boundary.
+- The isolated `angaar-staging` branch has migrations `0020`–`0024` applied and history recorded
+  through `0024`. Migration `0021` also adds service-charge columns required by the application's
+  PostgreSQL schema. These changes were made on staging only; production schema and history were
+  not changed.
+- Read-only staging verification found 5,618 orders, 19,754 order lines, 5,144 payments, and 1,975
+  operational expenses. The `BBQ` station is assigned to `BBQ & SEEKH Kababs`, which has 32 current
+  menu items. All 19,754 existing order lines have null category/station snapshots; none of the
+  saved sales lines is attributed to BBQ. The snapshot trigger is active.
+- New order lines save the category and station configured at order time. Existing order lines are
+  not rewritten when the current menu category or station changes. Any historical allocation
+  requires an explicitly approved accounting policy; no historical attribution was backfilled.
+- The dashboard's read-only staging query completed in about 3.5 seconds for the current dataset.
+  The local app uses the staging connection in ignored `.env.local`. No production database write or
+  deployment has been performed.
+- Before production release, rehearse migrations and rollback, verify recovery backups, review
+  generic branch-scoped data endpoints, and agree on an accounting policy if historical station
+  totals are required. A production database password shown in a prior screenshot should be
+  rotated across deployments that use it.
 
 ## Historical Pre-Production Check (2026-06-12)
 

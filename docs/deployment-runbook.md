@@ -1,8 +1,8 @@
 # Deployment and Rollback Runbook
 
-This runbook is for moving Angaar Kitchen from the current live system to the
-plain PostgreSQL build. Do not deploy directly to production without completing
-the checks below.
+Angaar Kitchen is hosted on Hostinger and uses an external Neon PostgreSQL database.
+This runbook covers safe feature and database releases. Older Supabase migration notes
+are historical. Do not deploy directly to production without completing the checks below.
 
 ## Release Rule
 
@@ -15,7 +15,101 @@ Production cutover is allowed only when all of these are true:
 - A preview/staging deployment has been tested end to end.
 - The previous live deployment is still available for immediate rollback.
 
-## Current Release Blockers (2026-11-30)
+## Verified Staging Status (2026-11-30)
+
+- Hostinger production uses Neon `main`; the owner reports that the Vercel address shows the same
+  restaurant data. Hostinger auto-deploys GitHub `main`. This work is on
+  `codex/dashboard-station-sales-ready`; pushing that branch does not deploy production.
+- Production Neon `main` contains 5,616 orders, 19,747 order lines, 5,144 payments, and 1,975
+  expenses. Its migration history is recorded through `0019`. Do not migrate production as part of
+  this feature push.
+- Local preview `http://127.0.0.1:8081` uses isolated Neon branch `angaar-staging`, copied from
+  production `main`. Migrations `0020`–`0024` are applied and recorded on staging only; production
+  was not changed. Staging has 5,618 orders and 19,754 order lines.
+- On staging, BBQ is assigned to `BBQ & SEEKH Kababs` (32 current menu items). All 19,754 existing
+  order lines lack category/station snapshots, and the snapshot trigger is active. Existing orders
+  remain unattributed; new orders capture the station/category selected at order time. No
+  historical attribution was backfilled.
+- The dashboard's read-only data query completed in about 3.5 seconds against staging. TypeScript
+  checking passed. Station sales will not appear on production until the schema is separately
+  reviewed and safely deployed there.
+- Before production release: rehearse a backup restore and rollback; review migration and
+  authorization changes; rotate the database password exposed in a prior screenshot across all
+  deployments using it; and approve an accounting rule before assigning any existing sales to
+  current menu categories.
+
+## Earlier Local Docker Audit (historical; not the active preview)
+
+- The owner confirms production is hosted on Hostinger. Earlier Vercel deployment notes in this
+  repository are not verified as current. `package.json` includes a `build:hostinger` Node server
+  build target.
+  Read-only HTTP header checks show `pos.angaarkitchen.com` is served by Hostinger (`hcdn`) and
+  `angaar-kitchen.vercel.app` is served by Vercel. They may show the same app while using separate
+  deployments and databases; the Vercel page does not establish the Hostinger database endpoint.
+- The owner reports both public addresses show the same current restaurant data. Hostinger hPanel
+  shows the `angaarkitchen.com` site auto-deploying GitHub `main` at commit `6924ff83`, with
+  `DATABASE_URL` configured and no Hostinger-managed database attached. The displayed URL identifies
+  Neon PostgreSQL as the external database. The same current data on both public addresses suggests
+  they share a data source, but the Vercel environment was not inspected. This workspace's station
+  dashboard work is on `codex/dashboard-station-sales-ready`, not `main`, so Hostinger is not
+  running that work yet. Do not push to `main` until the production database and migration plan
+  are verified; auto-deployment is enabled.
+- A Hostinger environment screenshot exposed the Neon connection password. Treat it as compromised.
+  Coordinate credential rotation across every deployment using it; do not reset it in Neon until
+  the replacement is ready to update all consumers, because the old password stops working on new
+  connections immediately.
+- Read-only Neon inspection confirmed project `delicate-leaf-97858519`, branch `main`, database
+  `neondb`, PostgreSQL 17.12, with 5,616 orders, 19,747 order items, 5,144 payments, and 1,975
+  operational expenses through 2026-11-30. Its 20 migration-history entries match this repository
+  through `0019` (latest timestamp 2026-10-03); no migration-history repair is indicated.
+- A second read-only preflight found no partial objects or name conflicts from migrations
+  `0020`–`0024`. Those five migrations are pending on Neon. The existing
+  `menu_items.category_id` is `NOT NULL` with `ON DELETE CASCADE`; `0024` intentionally changes it
+  to nullable with `ON DELETE SET NULL`. The migration files contain no historical data backfill;
+  existing order-item station/category snapshots will remain unavailable, as required by policy.
+- The pending station migrations have not been applied to Neon. Rehearse them on an isolated Neon
+  copy-on-write branch and verify application workflows before any production migration. The
+  current Neon connection is read-only, so no production write has been made.
+- The local preview at `http://127.0.0.1:8080` uses `VITE_AUTH_BACKEND=postgres` and the local
+  `angaar_kitchen` database in container `angaar-postgres`. It reads and writes that database; do
+  not use it for test orders or other test writes. This is not the data source shown by the Vercel
+  production screenshots and is not a production deployment.
+- The user-provided Vercel screenshots show 4,238 orders in the July 30–November 30 period; the
+  local PostgreSQL database and audited local copies have only 146 orders, latest October 29. The
+  current production and local preview therefore use different data sources. Repository settings
+  identify Supabase as the live source before cutover, but a read-only request to verify it could
+  not resolve the Supabase host from this environment. No Vercel production database was accessed
+  or changed.
+- PostgreSQL 16.14 identity was verified. A pre-change custom-format backup is at
+  `%TEMP%\angaar_kitchen_before_live_reconciliation_20261130.dump` (SHA-256
+  `4DEB7F3B5B29DEEFE76507E11CF1D1BD0075B34275B0B658950D5858A4D01D46`). A post-change backup is
+  at `%TEMP%\angaar_kitchen_after_station_schema_20261130.dump` (SHA-256
+  `A284ECCB15ECC7736E5AE7E70913B2B6596CD5AA4D83FCA6934CEAA238928650`). Neither has been
+  restore-tested.
+- Migrations `0021_dynamic_station_categories.sql`, `0022_station_cost_attribution.sql`,
+  `0023_preserve_station_history.sql`, and `0024_uncategorized_menu_items.sql` were applied to
+  `angaar_kitchen` in one transaction. Dynamic station/category objects and future order-item
+  snapshots exist. There are currently zero configured stations; setup and category assignment
+  have not been completed.
+- The database migration history still contains only `0000`–`0005`, while the journal contains
+  `0000`–`0024`. Do not run `db:migrate` or `db:push`. Migrations `0006`–`0020` need reviewed
+  baseline reconciliation, including inventory backfills and migration `0020`'s pre-existing legacy
+  objects, before history can be repaired safely.
+- The database has 146 orders, 405 order lines, 145 payments, 110 expenses, 104 menu items, and 13
+  categories. The newest order is 2026-10-29 18:00 UTC and newest expense is 2026-05-27. `Today`
+  being zero is accurate for those stored rows. `This year` should include 142 completed orders
+  with Rs 157,252.50 gross billed. Newer transactions are not in this database; the app cannot
+  show records that have not reached it.
+- All 405 historical order lines have null category/station snapshots. Preserve this. Never
+  allocate them using today's menu category or station assignments without an explicitly approved
+  accounting policy. Future attribution begins only after stations and categories are configured.
+- A backup is not a rollback rehearsal. Restoring over a database that accepted new orders could
+  discard later writes. A separate restore rehearsal and reviewed recovery plan are required.
+- Generic PostgreSQL data endpoints still need server-side branch scoping reviewed before a
+  multi-branch production deployment. The worktree also needs code review, verification, commit
+  review, and preview sign-off before it is pushed or deployed.
+
+## Historical Release Blockers (superseded by the status above)
 
 - A read-only check verified the local PostgreSQL database identity as
   `angaar_kitchen`. Its migration history contains only `0000`–`0005`, while the repository
