@@ -1,6 +1,7 @@
 import { and, asc, eq } from "drizzle-orm";
 import { db } from "@/db/client.server";
 import { menuCategories, menuItems } from "@/db/schema";
+import type { MenuStation } from "@/lib/stations";
 import { MANAGER_ROLES, requireBranchRole } from "@/services/authorization.service.server";
 
 type CategoryInput = {
@@ -10,13 +11,14 @@ type CategoryInput = {
 };
 
 type ItemInput = {
-  categoryId: string;
+  categoryId: string | null;
   name: string;
   description?: string | null;
   imageUrl?: string | null;
   basePrice: number;
   isAvailable: boolean;
   isVeg?: boolean | null;
+  station?: MenuStation | null;
   prepTimeMin: number;
 };
 
@@ -85,7 +87,7 @@ export async function updateMenuCategory(
 
 export async function createMenuItem(actorId: string, branchId: string, input: ItemInput) {
   await requireBranchRole(actorId, branchId, MANAGER_ROLES);
-  await assertCategoryBelongsToBranch(input.categoryId, branchId);
+  if (input.categoryId) await assertCategoryBelongsToBranch(input.categoryId, branchId);
 
   const [item] = await db
     .insert(menuItems)
@@ -209,6 +211,7 @@ function normalizeItemInput(input: ItemInput) {
     basePrice: input.basePrice.toFixed(2),
     isAvailable: input.isAvailable,
     isVeg: input.isVeg ?? null,
+    station: input.station ?? null,
     prepTimeMin: input.prepTimeMin,
   };
 }
@@ -236,6 +239,7 @@ function normalizeItemPatch(input: Partial<ItemInput>) {
   }
   if (input.isAvailable !== undefined) patch.isAvailable = input.isAvailable;
   if (input.isVeg !== undefined) patch.isVeg = input.isVeg;
+  if (input.station !== undefined) patch.station = input.station;
   if (input.prepTimeMin !== undefined) {
     if (input.prepTimeMin < 0 || input.prepTimeMin > 240) {
       throw new Error("Prep time must be between 0 and 240 minutes.");

@@ -7,14 +7,27 @@ import {
   ChefHat,
   Plus,
   Package,
-  Calendar,
   RotateCcw,
-  DollarSign,
-  HandCoins,
   WalletCards,
-  Utensils,
+  Coins,
+  Percent,
+  Activity,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Line,
+  LineChart,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 import { POSTGRES_SESSION_STORAGE_KEY } from "@/integrations/postgres/auth-middleware";
 import { appDb as supabase } from "@/lib/app-db";
 import { useActiveBranch } from "@/hooks/use-active-branch";
@@ -25,6 +38,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import {
   formatMoney,
   formatDate,
@@ -79,12 +93,20 @@ function DashboardPage() {
   const businessDayStart =
     ((branch as { business_day_start_time?: string } | null)?.business_day_start_time ?? "10:00").slice(0, 5);
   const todayValue = businessDateInputValue(businessDayStart);
-  const [startDate, setStartDate] = useState<string>(todayValue);
+  // Start with the current year so a newly restored or newly installed workspace
+  // shows its existing recorded activity instead of an empty current day.
+  const yearStart = `${todayValue.slice(0, 4)}-01-01`;
+  const [startDate, setStartDate] = useState<string>(yearStart);
   const [endDate, setEndDate] = useState<string>(todayValue);
+  const [includeInventoryCost, setIncludeInventoryCost] = useState(false);
+  const [includeExpenses, setIncludeExpenses] = useState(true);
+  const [datePreset, setDatePreset] = useState("year");
 
   const todayQ = useQuery({
     queryKey: ["dashboard-today", branch?.id, startDate, endDate, businessDayStart],
     enabled: !!branch && (!postgresEnabled || !!session),
+    refetchInterval: endDate === todayValue ? 15_000 : false,
+    refetchOnWindowFocus: true,
     queryFn: async () => {
       const bounds = businessDateRangeUtcBounds(startDate, endDate, businessDayStart);
       if (postgresEnabled) {
@@ -157,6 +179,11 @@ function DashboardPage() {
         inventoryCost,
         costByOrder,
         otherCosts,
+        stationBreakdown: [],
+        stationCosts: [],
+        unallocatedInventoryCost: inventoryCost,
+        topItems: [],
+        paymentMethods: [],
         orderPaymentNet: 0,
         orderPaymentCollected: 0,
         orderPaymentRefunded: 0,
@@ -207,23 +234,41 @@ function DashboardPage() {
   const orderPaymentNet = todayQ.data?.orderPaymentNet ?? 0;
   const orderPaymentRefunded = todayQ.data?.orderPaymentRefunded ?? 0;
   const collectionGap = orderPaymentNet - revenue;
-  const grossProfit = revenue - inventoryCost;
-  const totalProfit = grossProfit - otherCosts;
-  const zakaat = Math.max(totalProfit, 0) * 0.05;
-  const profitAfterZakaat = totalProfit - zakaat;
+  const totalCosts = (includeInventoryCost ? inventoryCost : 0) + (includeExpenses ? otherCosts : 0);
+  const totalProfit = revenue - totalCosts;
+  const profitMargin = revenue > 0 ? (totalProfit / revenue) * 100 : 0;
   const costByOrder = todayQ.data?.costByOrder ?? {};
+  const stationBreakdown = todayQ.data?.stationBreakdown ?? [];
+  const stationCosts = todayQ.data?.stationCosts ?? [];
+  const unallocatedInventoryCost = todayQ.data?.unallocatedInventoryCost ?? 0;
+  const topItems = todayQ.data?.topItems ?? [];
+  const paymentMethods = todayQ.data?.paymentMethods ?? [];
   const lowStockCount = postgresEnabled ? (todayQ.data?.lowStockCount ?? 0) : (lowStockQ.data ?? 0);
   const usageRows = postgresEnabled ? (todayQ.data?.usageRows ?? []) : (usageQ.data ?? []);
   const menuUsage = usageRows.filter((row) => row.report_type === "menu_item");
   const inventoryUsage = usageRows.filter((row) => row.report_type === "inventory_item");
-  const totalMenuQty = menuUsage.reduce((sum, row) => sum + row.quantity, 0);
-  const activeMenuQty = menuUsage.reduce((sum, row) => sum + row.active_quantity, 0);
-  const totalStockQty = inventoryUsage.reduce((sum, row) => sum + row.quantity, 0);
+  const salesTrend = makeSalesTrend(completed, startDate, endDate, businessDayStart);
 
   const handleResetDates = () => {
     const dateStr = businessDateInputValue(businessDayStart);
     setStartDate(dateStr);
     setEndDate(dateStr);
+    setDatePreset("today");
+  };
+
+  const applyDatePreset = (preset: "today" | "week" | "month" | "year") => {
+    const end = todayValue;
+    const weekday = new Date(`${end}T00:00:00Z`).getUTCDay();
+    const start = preset === "today"
+      ? end
+      : preset === "week"
+        ? shiftDateInput(end, -((weekday + 6) % 7))
+        : preset === "month"
+          ? `${end.slice(0, 7)}-01`
+          : `${end.slice(0, 4)}-01-01`;
+    setStartDate(start);
+    setEndDate(end);
+    setDatePreset(preset);
   };
 
   const isToday = startDate === endDate && startDate === todayValue;
@@ -240,181 +285,120 @@ function DashboardPage() {
     );
   }
 
-  return (
-    <div className="space-y-6 p-4 sm:p-6 lg:p-8">
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-border/60 pb-5">
-        <div>
-          <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-primary">
-            {branch.name}
-          </p>
-          <h1 className="font-display text-3xl leading-tight">
-            {isToday ? "Today" : "Selected period"}
-          </h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {startDate === endDate
-              ? formatPakistanDateLabel(startDate, {
-                  weekday: "long",
-                  day: "numeric",
-                  month: "long",
-                })
-              : `${formatPakistanDateLabel(startDate)} to ${formatPakistanDateLabel(endDate)}`}
-          </p>
-        </div>
-        <Button asChild>
-          <Link to="/pos">
-            <Plus className="mr-2 h-4 w-4" />
-            New order
-          </Link>
-        </Button>
+  if (todayQ.isLoading) {
+    return (
+      <div className="ak-dashboard min-h-full p-4 sm:p-5 lg:p-6">
+        <Card>
+          <CardContent className="py-10 text-center">
+            <p className="font-semibold">Loading dashboard figures…</p>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Waiting for this branch&apos;s sales and cost data.
+            </p>
+          </CardContent>
+        </Card>
       </div>
+    );
+  }
 
-      {/* Date Range Filter */}
-      <Card className="bg-card/64">
-        <CardContent className="p-4">
-          <div className="flex flex-wrap items-end gap-3">
-            <div className="flex-1 min-w-[200px]">
-              <Label
-                htmlFor="start-date"
-                className="mb-2 block text-xs font-semibold uppercase tracking-wide text-muted-foreground"
-              >
-                From
-              </Label>
-              <div className="flex items-center gap-2">
-                <Calendar className="h-4 w-4 text-muted-foreground" />
-                <Input
-                  id="start-date"
-                  type="date"
-                  value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
-                  max={endDate}
-                  className="flex-1"
-                />
-              </div>
+  const reportingError = todayQ.isError
+    || (!postgresEnabled && lowStockQ.isError)
+    || (!postgresEnabled && (admin || manager) && usageQ.isError);
+  if (reportingError) {
+    return (
+      <div className="ak-dashboard min-h-full p-4 sm:p-5 lg:p-6">
+        <Card className="border-destructive/35">
+          <CardContent className="flex flex-wrap items-center justify-between gap-4 py-6">
+            <div>
+              <p className="font-semibold">Dashboard data could not be loaded</p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Figures are hidden so a database or reporting error is not shown as zero sales or costs.
+              </p>
             </div>
-            <div className="flex-1 min-w-[200px]">
-              <Label
-                htmlFor="end-date"
-                className="mb-2 block text-xs font-semibold uppercase tracking-wide text-muted-foreground"
-              >
-                To
-              </Label>
-              <div className="flex items-center gap-2">
-                <Calendar className="h-4 w-4 text-muted-foreground" />
-                <Input
-                  id="end-date"
-                  type="date"
-                  value={endDate}
-                  onChange={(e) => setEndDate(e.target.value)}
-                  min={startDate}
-                  className="flex-1"
-                />
-              </div>
-            </div>
-            <Button variant="outline" size="sm" onClick={handleResetDates} className="gap-2">
-              <RotateCcw className="h-4 w-4" />
-              Today
+            <Button
+              variant="outline"
+              onClick={() => void Promise.all([todayQ.refetch(), lowStockQ.refetch(), usageQ.refetch()])}
+            >
+              Retry
             </Button>
-          </div>
-        </CardContent>
-      </Card>
-
-      <div className={`grid gap-4 sm:grid-cols-2 ${admin ? "lg:grid-cols-4" : "lg:grid-cols-5"}`}>
-        <Stat
-          icon={Banknote}
-          label={`Sales revenue ${isToday ? "today" : "in period"}`}
-          value={formatMoney(revenue, symbol)}
-        />
-        {admin && (
-          <Stat
-            icon={WalletCards}
-            label={`Money collected ${isToday ? "today" : "in period"}`}
-            value={formatMoney(orderPaymentNet, symbol)}
-            to="/expenses"
-            highlight={orderPaymentRefunded > 0}
-          />
-        )}
-        {admin && (
-          <Stat
-            icon={Receipt}
-            label={
-              collectionGap === 0
-                ? "Sales and cash match"
-                : collectionGap > 0
-                  ? "Collected above sales"
-                  : "Unpaid sales gap"
-            }
-            value={formatMoney(collectionGap, symbol)}
-            to="/expenses"
-            highlight={collectionGap !== 0}
-          />
-        )}
-        <Stat
-          icon={Receipt}
-          label="Orders completed"
-          value={String(completed.length)}
-          to="/orders"
-        />
-        <Stat
-          icon={ChefHat}
-          label="Open tickets"
-          value={String(open.length)}
-          to="/orders"
-          highlight={open.length > 0}
-        />
-        <Stat icon={TrendingUp} label="Avg ticket" value={formatMoney(avg, symbol)} />
-        <Stat
-          icon={Package}
-          label="Low stock"
-          value={String(lowStockCount)}
-          to="/inventory"
-          highlight={lowStockCount > 0}
-        />
-        {(admin || manager) && (
-          <Stat
-            icon={Utensils}
-            label={isToday ? "Menu items today" : "Menu items moved"}
-            value={formatQuantity(totalMenuQty)}
-            highlight={activeMenuQty > 0}
-          />
-        )}
-        {(admin || manager) && (
-          <Stat
-            icon={Package}
-            label={isToday ? "Stock used today" : "Stock used"}
-            value={formatQuantity(totalStockQty)}
-            to="/inventory"
-            highlight={totalStockQty > 0}
-          />
-        )}
-        {admin && (
-          <Stat
-            icon={Package}
-            label="Inventory cost"
-            value={formatMoney(inventoryCost, symbol)}
-            to="/inventory"
-          />
-        )}
-        {admin && (
-          <Stat
-            icon={WalletCards}
-            label="Other costs"
-            value={formatMoney(otherCosts, symbol)}
-            to="/expenses"
-            highlight={otherCosts > 0}
-          />
-        )}
-        {admin && (
-          <Stat icon={DollarSign} label="Net profit" value={formatMoney(totalProfit, symbol)} />
-        )}
-        {admin && <Stat icon={HandCoins} label="Zakaat" value={formatMoney(zakaat, symbol)} />}
-        {admin && (
-          <Stat
-            icon={DollarSign}
-            label="Profit after zakaat"
-            value={formatMoney(profitAfterZakaat, symbol)}
-          />
-        )}
+          </CardContent>
+        </Card>
       </div>
+    );
+  }
+
+  return (
+    <div className="ak-dashboard min-h-full space-y-2 p-3 sm:p-3 lg:p-4">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div>
+          <h1 className="font-sans text-2xl font-bold leading-tight tracking-tight">Dashboard</h1>
+          <p className="mt-1 text-sm text-muted-foreground">Financial &amp; Operations Overview · {branch.name} · {startDate === endDate ? formatPakistanDateLabel(startDate, { weekday: "long", day: "numeric", month: "long" }) : `${formatPakistanDateLabel(startDate)} to ${formatPakistanDateLabel(endDate)}`}</p>
+        </div>
+        <div className="flex flex-wrap items-center justify-end gap-1.5">
+            {(["today", "week", "month", "year"] as const).map((preset) => (
+              <Button key={preset} size="sm" className="h-8 px-2.5" variant={datePreset === preset ? "default" : "outline"} onClick={() => applyDatePreset(preset)}>
+                {preset === "today" ? "Today" : preset === "week" ? "This week" : preset === "month" ? "This month" : "This year"}
+              </Button>
+            ))}
+            <Button size="sm" className="h-8 px-2.5" variant={datePreset === "custom" ? "default" : "outline"} onClick={() => setDatePreset("custom")}>Custom</Button>
+            {datePreset === "custom" && <>
+              <div><Label htmlFor="start-date" className="sr-only">From date</Label><Input className="h-8 w-[142px] px-2 text-xs" id="start-date" type="date" aria-label="From date" value={startDate} max={endDate} onChange={(event) => { setStartDate(event.target.value); setDatePreset("custom"); }} /></div>
+              <div><Label htmlFor="end-date" className="sr-only">To date</Label><Input className="h-8 w-[142px] px-2 text-xs" id="end-date" type="date" aria-label="To date" value={endDate} min={startDate} onChange={(event) => { setEndDate(event.target.value); setDatePreset("custom"); }} /></div>
+              <Button variant="ghost" size="icon" onClick={handleResetDates} aria-label="Reset date range" className="h-8 w-8"><RotateCcw className="h-4 w-4" /></Button>
+            </>}
+            <Button asChild size="sm" className="ml-1 h-8 shadow-sm"><Link to="/pos"><Plus className="mr-1.5 h-4 w-4" />New order</Link></Button>
+        </div>
+      </div>
+
+      {admin && (
+        <Card className="dashboard-cost-selector">
+          <CardContent className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-3 py-1.5">
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+              <p className="text-xs font-semibold" title="Billed order totals include taxes, delivery, and service charges.">Include in total costs</p>
+              <p className="text-[11px] text-muted-foreground">Estimated profit = billed sales less selected tracked costs.</p>
+            </div>
+            <div className="flex flex-wrap gap-x-5 gap-y-1">
+              <label className="flex cursor-pointer items-center gap-2 text-xs"><Switch checked={includeInventoryCost} onCheckedChange={setIncludeInventoryCost} /><span>Inventory / food cost <span className="text-muted-foreground">({formatMoney(inventoryCost, symbol)})</span></span></label>
+              <label className="flex cursor-pointer items-center gap-2 text-xs"><Switch checked={includeExpenses} onCheckedChange={setIncludeExpenses} /><span>Operating expenses <span className="text-muted-foreground">({formatMoney(otherCosts, symbol)})</span></span></label>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      <div className="ak-dashboard-kpis grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+        <Stat icon={Banknote} label={`Billed sales ${isToday ? "today" : "in period"}`} value={formatMoney(revenue, symbol)} highlight />
+        {admin && <Stat icon={Coins} label="Total costs" value={formatMoney(totalCosts, symbol)} to="/expenses" />}
+        {admin && <Stat icon={TrendingUp} label="Estimated profit" value={formatMoney(totalProfit, symbol)} />}
+        {admin && <Stat icon={Percent} label="Estimated margin" value={`${profitMargin.toFixed(1)}%`} />}
+        {!admin && <Stat icon={TrendingUp} label="Average ticket" value={formatMoney(avg, symbol)} />}
+      </div>
+
+      <div className="ak-dashboard-secondary-kpis grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+        {admin && postgresEnabled && <Stat icon={WalletCards} label="Collected sales" value={formatMoney(orderPaymentNet, symbol)} to="/expenses" highlight={orderPaymentRefunded > 0} />}
+        {admin && !postgresEnabled && <Stat icon={TrendingUp} label="Average ticket" value={formatMoney(avg, symbol)} />}
+        <Stat icon={Receipt} label="Orders completed" value={String(completed.length)} to="/orders" />
+        <Stat icon={ChefHat} label="Open tickets" value={String(open.length)} to="/orders" highlight={open.length > 0} />
+        <Stat icon={Package} label="Low stock items" value={String(lowStockCount)} to="/inventory" highlight={lowStockCount > 0} />
+      </div>
+
+      {(admin || manager) && (
+        <>
+          <div className="grid gap-3 xl:grid-cols-12">
+            <div className="xl:col-span-4"><SalesByCategory rows={stationBreakdown} symbol={symbol} /></div>
+            <div className="xl:col-span-5"><StationPerformanceChart rows={stationBreakdown} stationCosts={stationCosts} includeInventoryCost={admin && includeInventoryCost} includeExpenses={admin && includeExpenses} symbol={symbol} /></div>
+            <div className="xl:col-span-3"><TopSellingDishes rows={topItems} symbol={symbol} /></div>
+          </div>
+          <div className="grid gap-3 xl:grid-cols-12">
+            <div className={admin ? "xl:col-span-5" : "xl:col-span-12"}><SalesTrendChart rows={salesTrend} symbol={symbol} /></div>
+            {admin && <div className="xl:col-span-7"><StationPerformance rows={stationBreakdown} stationCosts={stationCosts} unallocatedInventoryCost={unallocatedInventoryCost} includeInventoryCost={includeInventoryCost} includeExpenses={includeExpenses} symbol={symbol} /></div>}
+          </div>
+          {admin && <div className="grid gap-3 xl:grid-cols-3">
+            <FinancialBreakdown inventoryCost={inventoryCost} expenses={otherCosts} profit={totalProfit} includeInventoryCost={includeInventoryCost} includeExpenses={includeExpenses} selectedCosts={totalCosts} symbol={symbol} />
+            <PaymentMethodsCard rows={paymentMethods} symbol={symbol} />
+            <OperationsHighlights lowStockCount={lowStockCount} openOrders={open.length} collectionGap={postgresEnabled ? collectionGap : undefined} symbol={symbol} />
+          </div>}
+          {!admin && <OperationsHighlights lowStockCount={lowStockCount} openOrders={open.length} symbol={symbol} />}
+        </>
+      )}
 
       {(admin || manager) && (
         <Card>
@@ -471,7 +455,7 @@ function DashboardPage() {
                     <th className="pr-4">Status</th>
                     <th className="pr-4">Time</th>
                     <th className="text-right">Total</th>
-                    {admin && <th className="text-right">Gross profit</th>}
+                    {admin && <th className="text-right">Billed less stock cost</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -634,6 +618,266 @@ function authHeaders(token: string | null | undefined): HeadersInit {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
+type StationBreakdownRow = {
+  station_id: string | null;
+  station_name: string;
+  category_name: string;
+  quantity: number;
+  sales: number;
+  inventory_cost: number;
+};
+
+type StationCostRow = { station_id: string | null; station_name: string; amount: number };
+
+type TopItemRow = { item_name: string; quantity: number; sales: number; order_count: number };
+type PaymentMethodRow = { method: string; amount: number };
+type TrendRow = { day: string; sales: number; orders: number };
+
+const CHART_COLORS = ["#7f1d32", "#e7a73d", "#6c6584", "#c8832e", "#9aa3b0", "#ba5c38", "#3d806c"];
+
+function SalesByCategory({ rows, symbol }: { rows: StationBreakdownRow[]; symbol: string }) {
+  const dataByCategory = new Map<string, number>();
+  for (const row of rows) {
+    if (row.category_name === "Historical category unavailable") continue;
+    dataByCategory.set(row.category_name, (dataByCategory.get(row.category_name) ?? 0) + row.sales);
+  }
+  const data = [...dataByCategory.entries()].map(([name, sales]) => ({ name, sales })).sort((a, b) => b.sales - a.sales);
+  const total = data.reduce((sum, row) => sum + row.sales, 0);
+  return (
+    <Card className="h-full">
+      <CardHeader className="pb-2"><CardTitle className="text-base">Sales by category</CardTitle><p className="text-xs text-muted-foreground">Saved category snapshots · before order-level discounts and fees</p></CardHeader>
+      <CardContent>
+        {data.length ? <div className="grid grid-cols-[minmax(120px,1fr)_minmax(110px,1fr)] items-center gap-2">
+          <div className="relative h-[190px]">
+            <ResponsiveContainer width="100%" height="100%"><PieChart><Pie data={data} dataKey="sales" nameKey="name" innerRadius={54} outerRadius={82} paddingAngle={2} stroke="none">{data.map((entry, index) => <Cell key={entry.name} fill={CHART_COLORS[index % CHART_COLORS.length]} />)}</Pie><Tooltip formatter={(value) => formatMoney(Number(value), symbol)} /></PieChart></ResponsiveContainer>
+            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center"><span className="text-[10px] text-muted-foreground">Menu sales</span><strong className="text-center text-xs">{formatMoney(total, symbol)}</strong></div>
+          </div>
+          <div className="space-y-2">{data.slice(0, 6).map((entry, index) => <div key={entry.name} className="flex items-start gap-2 text-xs"><span className="mt-1 h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: CHART_COLORS[index % CHART_COLORS.length] }} /><span className="min-w-0 flex-1 truncate">{entry.name}</span><span className="font-mono">{total ? `${(entry.sales / total * 100).toFixed(1)}%` : "0%"}</span></div>)}</div>
+        </div> : <div className="flex h-[190px] items-center justify-center text-center text-sm text-muted-foreground">Historical sales are preserved, but their order-time category snapshots are unavailable. New sales will appear here once categories are assigned.</div>}
+      </CardContent>
+    </Card>
+  );
+}
+
+function StationPerformanceChart({ rows, stationCosts, includeInventoryCost, includeExpenses, symbol }: { rows: StationBreakdownRow[]; stationCosts: StationCostRow[]; includeInventoryCost: boolean; includeExpenses: boolean; symbol: string }) {
+  const dataMap = new Map<string, { station: string; sales: number; cost: number }>();
+  for (const row of rows) {
+    if (!row.station_id) continue;
+    const key = row.station_id;
+    const value = dataMap.get(key) ?? { station: row.station_name, sales: 0, cost: 0 };
+    value.sales += row.sales;
+    if (includeInventoryCost) value.cost += row.inventory_cost;
+    dataMap.set(key, value);
+  }
+  for (const row of stationCosts) {
+    if (!includeExpenses || !row.station_id) continue;
+    const value = dataMap.get(row.station_id) ?? { station: row.station_name, sales: 0, cost: 0 };
+    value.cost += row.amount;
+    dataMap.set(row.station_id, value);
+  }
+  const data = [...dataMap.values()].sort((a, b) => b.sales - a.sales);
+  return <Card className="h-full"><CardHeader className="pb-2"><CardTitle className="text-base">Station performance</CardTitle><p className="text-xs text-muted-foreground">{includeInventoryCost || includeExpenses ? "Sales compared with selected, station-linked costs" : "Sales grouped by saved order-time station"}</p></CardHeader><CardContent>
+    {data.length ? <div className="h-[210px]"><ResponsiveContainer width="100%" height="100%"><BarChart data={data} margin={{ top: 8, right: 8, left: -18, bottom: 12 }}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="station" tick={{ fontSize: 10 }} interval={0} angle={-12} textAnchor="end" height={48} /><YAxis tick={{ fontSize: 10 }} /><Tooltip formatter={(value) => formatMoney(Number(value), symbol)} /><Bar dataKey="sales" name="Sales" fill="#7f1d32" radius={[4, 4, 0, 0]} />{(includeInventoryCost || includeExpenses) && <Bar dataKey="cost" name="Selected cost" fill="#e7a73d" radius={[4, 4, 0, 0]} />}</BarChart></ResponsiveContainer></div> : <div className="flex h-[210px] items-center justify-center text-center text-sm text-muted-foreground">No saved station assignments are available for sales in this period. Historical sales remain unassigned until an accounting policy is approved.</div>}
+  </CardContent></Card>;
+}
+
+function TopSellingDishes({ rows, symbol }: { rows: TopItemRow[]; symbol: string }) {
+  return <Card className="h-full"><CardHeader className="flex-row items-center justify-between pb-2"><div><CardTitle className="text-base">Top selling dishes</CardTitle><p className="mt-1 text-xs text-muted-foreground">Completed orders</p></div><Link to="/orders" className="text-xs font-semibold text-primary">View orders →</Link></CardHeader><CardContent>
+    {rows.length ? <ol className="divide-y divide-border/60">{rows.map((row, index) => <li key={`${row.item_name}-${index}`} className="flex items-center gap-2 py-3"><span className="w-5 text-xs text-muted-foreground">{index + 1}</span><div className="min-w-0 flex-1"><p className="truncate text-sm font-medium">{row.item_name}</p><p className="text-xs text-muted-foreground">{row.order_count} orders · {formatQuantity(row.quantity)} items</p></div><span className="whitespace-nowrap text-xs font-mono">{formatMoney(row.sales, symbol)}</span></li>)}</ol> : <div className="flex h-[210px] items-center justify-center text-center text-sm text-muted-foreground">No completed menu-item sales in this period.</div>}
+  </CardContent></Card>;
+}
+
+function SalesTrendChart({ rows, symbol }: { rows: TrendRow[]; symbol: string }) {
+  return <Card className="h-full"><CardHeader className="pb-2"><CardTitle className="text-base">Billed sales trend</CardTitle><p className="text-xs text-muted-foreground">Completed order billed totals by business day</p></CardHeader><CardContent>
+    {rows.length ? <div className="h-[260px]"><ResponsiveContainer width="100%" height="100%"><LineChart data={rows} margin={{ top: 10, right: 12, left: -12, bottom: 4 }}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="day" tick={{ fontSize: 10 }} minTickGap={18} /><YAxis tick={{ fontSize: 10 }} /><Tooltip formatter={(value) => formatMoney(Number(value), symbol)} /><Line type="monotone" dataKey="sales" name="Sales" stroke="#9f1833" strokeWidth={2.5} dot={{ r: 3, fill: "#9f1833" }} activeDot={{ r: 5 }} /></LineChart></ResponsiveContainer></div> : <div className="flex h-[260px] items-center justify-center text-sm text-muted-foreground">No completed sales to chart in this period.</div>}
+  </CardContent></Card>;
+}
+
+function FinancialBreakdown({ inventoryCost, expenses, profit, includeInventoryCost, includeExpenses, selectedCosts, symbol }: { inventoryCost: number; expenses: number; profit: number; includeInventoryCost: boolean; includeExpenses: boolean; selectedCosts: number; symbol: string }) {
+  const data = [
+    ...(includeInventoryCost ? [{ name: "Inventory / food cost", value: inventoryCost }] : []),
+    ...(includeExpenses ? [{ name: "Operating expenses", value: expenses }] : []),
+    ...(profit > 0 ? [{ name: "Estimated profit", value: profit }] : []),
+  ].filter((row) => row.value > 0);
+  return <Card><CardHeader className="pb-2"><CardTitle className="text-base">Financial breakdown</CardTitle></CardHeader><CardContent className="grid grid-cols-[130px_1fr] items-center gap-3">
+    <div className="relative h-[140px]">{data.length ? <><ResponsiveContainer width="100%" height="100%"><PieChart><Pie data={data} dataKey="value" nameKey="name" innerRadius={35} outerRadius={62} stroke="none">{data.map((row, index) => <Cell key={row.name} fill={CHART_COLORS[index % CHART_COLORS.length]} />)}</Pie><Tooltip formatter={(value) => formatMoney(Number(value), symbol)} /></PieChart></ResponsiveContainer></> : <div className="flex h-full items-center justify-center text-xs text-muted-foreground">No costs</div>}</div>
+    <div className="space-y-2 text-xs">{data.map((row, index) => <div key={row.name} className="flex items-center gap-2"><span className="h-2 w-2 rounded-full" style={{ backgroundColor: CHART_COLORS[index % CHART_COLORS.length] }} /><span className="min-w-0 flex-1">{row.name}</span><span className="font-mono">{formatMoney(row.value, symbol)}</span></div>)}<div className="border-t pt-2"><div className="flex justify-between gap-2"><span>Selected total costs</span><b>{formatMoney(selectedCosts, symbol)}</b></div></div></div>
+  </CardContent></Card>;
+}
+
+function PaymentMethodsCard({ rows, symbol }: { rows: PaymentMethodRow[]; symbol: string }) {
+  const labels: Record<string, string> = { cash: "Cash", card: "Card", upi: "UPI", wallet: "Wallet", other: "Other" };
+  const positive = rows.filter((row) => row.amount > 0).sort((a, b) => b.amount - a.amount);
+  const total = positive.reduce((sum, row) => sum + row.amount, 0);
+  return <Card><CardHeader className="pb-2"><CardTitle className="text-base">Payment methods</CardTitle></CardHeader><CardContent className="space-y-4">
+    {positive.length ? positive.map((row, index) => <div key={row.method} className="space-y-1.5"><div className="flex justify-between gap-2 text-xs"><span>{labels[row.method] ?? row.method}</span><span className="font-mono">{formatMoney(row.amount, symbol)}{total ? ` · ${(row.amount / total * 100).toFixed(1)}%` : ""}</span></div><div className="h-2 rounded-full bg-muted"><div className="h-full rounded-full" style={{ width: `${total ? Math.max(2, row.amount / total * 100) : 0}%`, backgroundColor: CHART_COLORS[index % CHART_COLORS.length] }} /></div></div>) : <p className="py-12 text-center text-sm text-muted-foreground">Payment method details are unavailable for this period.</p>}
+  </CardContent></Card>;
+}
+
+function OperationsHighlights({ lowStockCount, openOrders, collectionGap, symbol }: { lowStockCount: number; openOrders: number; collectionGap?: number; symbol?: string }) {
+  const alerts = [
+    { label: "Low stock items", value: String(lowStockCount), detail: lowStockCount ? "Review inventory" : "No items below reorder level", to: "/inventory" as const, alert: lowStockCount > 0 },
+    { label: "Open orders", value: String(openOrders), detail: openOrders ? "Orders still need follow-up" : "No open tickets", to: "/orders" as const, alert: openOrders > 0 },
+    ...(collectionGap == null ? [] : [{ label: "Collection gap", value: formatMoney(collectionGap, symbol ?? "Rs"), detail: collectionGap < 0 ? "Completed sales not yet collected" : collectionGap > 0 ? "Collections exceed completed sales" : "Collections match sales", to: "/expenses" as const, alert: collectionGap !== 0 }]),
+  ];
+  return <Card><CardHeader className="pb-2"><CardTitle className="text-base">Business alerts</CardTitle></CardHeader><CardContent className="divide-y divide-border/60">{alerts.map((row) => <Link key={row.label} to={row.to} className="flex items-center gap-3 py-3 first:pt-1 last:pb-1"><span className={`flex h-8 w-8 items-center justify-center rounded-full ${row.alert ? "bg-amber-500/15 text-amber-700" : "bg-muted text-muted-foreground"}`}><Activity className="h-4 w-4" /></span><span className="min-w-0 flex-1"><span className="block text-sm font-medium">{row.label}</span><span className="block truncate text-xs text-muted-foreground">{row.detail}</span></span><span className="text-sm font-semibold">{row.value}</span></Link>)}</CardContent></Card>;
+}
+
+function makeSalesTrend(orders: DashboardOrderRow[], startDate: string, endDate: string, businessDayStart: string): TrendRow[] {
+  const daily = new Map<string, TrendRow>();
+  for (const order of orders) {
+    const date = businessDateForOrder(order.created_at, businessDayStart);
+    if (date < startDate || date > endDate) continue;
+    const row = daily.get(date) ?? { day: date.slice(5), sales: 0, orders: 0 };
+    row.sales += Number(order.grand_total || 0);
+    row.orders += 1;
+    daily.set(date, row);
+  }
+  return [...daily.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, row]) => row);
+}
+
+function businessDateForOrder(value: string, startTime: string) {
+  const formatter = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Karachi", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const parts = Object.fromEntries(formatter.formatToParts(new Date(value)).map((part) => [part.type, part.value]));
+  const date = `${parts.year}-${parts.month}-${parts.day}`;
+  return `${parts.hour}:${parts.minute}` < startTime ? shiftDateInput(date, -1) : date;
+}
+
+function shiftDateInput(value: string, amount: number) {
+  const date = new Date(`${value}T00:00:00.000Z`);
+  date.setUTCDate(date.getUTCDate() + amount);
+  return date.toISOString().slice(0, 10);
+}
+
+function StationPerformance({
+  rows,
+  stationCosts,
+  unallocatedInventoryCost,
+  includeInventoryCost,
+  includeExpenses,
+  symbol,
+}: {
+  rows: StationBreakdownRow[];
+  stationCosts: StationCostRow[];
+  unallocatedInventoryCost: number;
+  includeInventoryCost: boolean;
+  includeExpenses: boolean;
+  symbol: string;
+}) {
+  const summaries = new Map<string, {
+    station_id: string | null;
+    station_name: string;
+    sales: number;
+    inventory_cost: number;
+  }>();
+  for (const row of rows) {
+    const key = row.station_id ?? `legacy:${row.station_name}`;
+    const summary = summaries.get(key) ?? {
+      station_id: row.station_id,
+      station_name: row.station_name,
+      sales: 0,
+      inventory_cost: 0,
+    };
+    summary.sales += row.sales;
+    if (includeInventoryCost) summary.inventory_cost += row.inventory_cost;
+    summaries.set(key, summary);
+  }
+  for (const cost of stationCosts) {
+    if (!includeExpenses || !cost.station_id) continue;
+    const summary = summaries.get(cost.station_id) ?? {
+      station_id: cost.station_id,
+      station_name: cost.station_name,
+      sales: 0,
+      inventory_cost: 0,
+    };
+    summaries.set(cost.station_id, summary);
+  }
+
+  const directCostByStation = new Map(
+    stationCosts.filter((row) => includeExpenses && row.station_id).map((row) => [row.station_id!, row.amount]),
+  );
+  const sharedCosts = includeExpenses ? stationCosts.find((row) => !row.station_id)?.amount ?? 0 : 0;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-lg">Station sales and direct costs</CardTitle>
+        <p className="text-sm text-muted-foreground">
+          Sales follow the station and category saved on each order line. Contribution uses only
+          the cost types selected above; shared expenses and older unlinked inventory costs stay separate.
+        </p>
+      </CardHeader>
+      <CardContent className="space-y-5">
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[680px] text-sm">
+            <thead className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
+              <tr>
+                <th className="py-3 pr-3">Station</th>
+                <th className="px-3 py-3 text-right">Item sales</th>
+                <th className="px-3 py-3 text-right">Recipe cost</th>
+                <th className="px-3 py-3 text-right">Direct expense</th>
+                <th className="py-3 pl-3 text-right">Contribution*</th>
+              </tr>
+            </thead>
+            <tbody>
+              {[...summaries.values()].sort((a, b) => a.station_name.localeCompare(b.station_name)).map((row) => {
+                const directExpense = row.station_id ? (directCostByStation.get(row.station_id) ?? 0) : 0;
+                return (
+                  <tr key={row.station_id ?? row.station_name} className="border-b last:border-0">
+                    <td className="py-3 pr-3 font-medium">{row.station_name}</td>
+                    <td className="px-3 py-3 text-right font-mono">{formatMoney(row.sales, symbol)}</td>
+                    <td className="px-3 py-3 text-right font-mono">{formatMoney(row.inventory_cost, symbol)}</td>
+                    <td className="px-3 py-3 text-right font-mono">{formatMoney(directExpense, symbol)}</td>
+                    <td className="py-3 pl-3 text-right font-mono font-semibold">
+                      {formatMoney(row.sales - row.inventory_cost - directExpense, symbol)}
+                    </td>
+                  </tr>
+                );
+              })}
+              {!summaries.size && (
+                <tr><td colSpan={5} className="py-8 text-center text-muted-foreground">No station-attributed sales or expenses in this period.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {rows.length > 0 && (
+          <div className="overflow-x-auto">
+            <p className="mb-2 text-sm font-semibold">Category sales by station</p>
+            <table className="w-full min-w-[540px] text-sm">
+              <thead className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
+                <tr><th className="py-2 pr-3">Station</th><th className="px-3 py-2">Category</th><th className="px-3 py-2 text-right">Items</th><th className="px-3 py-2 text-right">Sales</th><th className="py-2 pl-3 text-right">Recipe cost</th></tr>
+              </thead>
+              <tbody>{rows.map((row, index) => (
+                <tr key={`${row.station_id ?? row.station_name}:${row.category_name}:${index}`} className="border-b last:border-0">
+                  <td className="py-2 pr-3">{row.station_name}</td><td className="px-3 py-2">{row.category_name}</td>
+                  <td className="px-3 py-2 text-right font-mono">{row.quantity}</td>
+                  <td className="px-3 py-2 text-right font-mono">{formatMoney(row.sales, symbol)}</td>
+                  <td className="py-2 pl-3 text-right font-mono">{formatMoney(includeInventoryCost ? row.inventory_cost : 0, symbol)}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        )}
+
+        <div className="grid gap-3 text-sm sm:grid-cols-2">
+          <div className="rounded-md border p-3">
+            <p className="text-muted-foreground">Shared / unassigned expenses {includeExpenses ? "(selected)" : "(excluded)"}</p>
+            <p className="mt-1 font-mono font-semibold">{formatMoney(sharedCosts, symbol)}</p>
+          </div>
+          <div className="rounded-md border p-3">
+            <p className="text-muted-foreground">Historical unallocated inventory cost {includeInventoryCost ? "(selected)" : "(excluded)"}</p>
+            <p className="mt-1 font-mono font-semibold">{formatMoney(includeInventoryCost ? unallocatedInventoryCost : 0, symbol)}</p>
+          </div>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          *Station contribution uses item totals before order-level discounts, taxes, delivery, and service charges. It excludes shared expenses and historical inventory movements recorded before order-line cost attribution. Those costs remain included in branch profit when selected.
+        </p>
+      </CardContent>
+    </Card>
+  );
+}
+
 function readPostgresToken() {
   if (typeof window === "undefined") return null;
   return window.localStorage.getItem(POSTGRES_SESSION_STORAGE_KEY);
@@ -657,19 +901,19 @@ function Stat({
 
   const inner = (
     <Card
-      className={`relative overflow-hidden ${to ? "cursor-pointer hover:border-primary/50" : ""} ${highlight ? "border-primary/45 bg-primary/5" : ""}`}
+      className={`dashboard-stat relative overflow-hidden ${to ? "cursor-pointer hover:border-primary/50" : ""} ${highlight ? "border-primary/45 bg-primary/5" : ""}`}
     >
-      <CardContent className="p-4">
+      <CardContent className="p-3">
         <div className="flex items-center justify-between">
           <div className="min-w-0 pr-1">
-            <p className="text-[11px] uppercase tracking-wide text-muted-foreground">{label}</p>
-            <p className="mt-2 flex min-w-0 items-baseline gap-1 whitespace-nowrap font-display text-base leading-none sm:text-lg">
+            <p className="truncate whitespace-nowrap text-xs font-medium text-muted-foreground" title={label}>{label}</p>
+            <p className="mt-1 flex min-w-0 items-baseline gap-1 whitespace-nowrap text-xl font-bold leading-none tracking-tight sm:text-2xl">
               {hasCurrency && <span className="shrink-0 text-[10px] sm:text-[11px]">Rs</span>}
               <span className="min-w-0 whitespace-nowrap">{amountText}</span>
             </p>
           </div>
           <div
-            className={`ml-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-md ${highlight ? "bg-primary/20 text-primary" : "bg-secondary text-primary"}`}
+            className={`ml-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${highlight ? "bg-primary/15 text-primary" : "bg-secondary text-primary"}`}
           >
             <Icon className="h-5 w-5" />
           </div>

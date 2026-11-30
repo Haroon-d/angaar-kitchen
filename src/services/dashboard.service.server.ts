@@ -2,13 +2,13 @@ import { and, desc, eq, gte, inArray, lt, lte, ne, sql } from "drizzle-orm";
 import { db } from "@/db/client.server";
 import {
   inventoryItems,
+  inventoryFifoConsumptions,
   inventoryMovements,
-  menuCategories,
-  menuItems,
   operationalExpenses,
   orderItems,
   orders,
   payments,
+  stations,
 } from "@/db/schema";
 import { requireBranchRole } from "@/services/authorization.service.server";
 
@@ -50,7 +50,9 @@ export async function getDashboardSummary(input: {
   const saleMovements = completedOrderIds.length
     ? await db
         .select({
+          id: inventoryMovements.id,
           relatedOrderId: inventoryMovements.relatedOrderId,
+          relatedOrderItemId: inventoryMovements.relatedOrderItemId,
           quantityDelta: inventoryMovements.quantityDelta,
           unitCost: inventoryMovements.unitCost,
         })
@@ -64,15 +66,128 @@ export async function getDashboardSummary(input: {
         )
     : [];
 
+  const fifoRows = saleMovements.length
+    ? await db
+        .select({ movementId: inventoryFifoConsumptions.movementId, totalCost: inventoryFifoConsumptions.totalCost })
+        .from(inventoryFifoConsumptions)
+        .where(inArray(inventoryFifoConsumptions.movementId, saleMovements.map((row) => row.id)))
+    : [];
+  const fifoCostByMovement = new Map<string, number>();
+  for (const row of fifoRows) {
+    fifoCostByMovement.set(
+      row.movementId,
+      (fifoCostByMovement.get(row.movementId) ?? 0) + Number(row.totalCost || 0),
+    );
+  }
+
   let inventoryCost = 0;
   const costByOrder: Record<string, number> = {};
+  const costByOrderItem: Record<string, number> = {};
+  let unallocatedInventoryCost = 0;
   for (const movement of saleMovements) {
-    const lineCost = Math.abs(Number(movement.quantityDelta || 0)) * Number(movement.unitCost || 0);
+    const lineCost = fifoCostByMovement.has(movement.id)
+      ? fifoCostByMovement.get(movement.id)!
+      : Math.abs(Number(movement.quantityDelta || 0)) * Number(movement.unitCost || 0);
     inventoryCost += lineCost;
     if (movement.relatedOrderId) {
       costByOrder[movement.relatedOrderId] = (costByOrder[movement.relatedOrderId] ?? 0) + lineCost;
     }
+    if (movement.relatedOrderItemId) {
+      costByOrderItem[movement.relatedOrderItemId] =
+        (costByOrderItem[movement.relatedOrderItemId] ?? 0) + lineCost;
+    } else {
+      unallocatedInventoryCost += lineCost;
+    }
   }
+
+  const stationItemRows = input.includeUsage && completedOrderIds.length
+    ? await db
+        .select({
+          id: orderItems.id,
+          orderId: orderItems.orderId,
+          itemName: orderItems.nameSnapshot,
+          stationId: orderItems.stationIdSnapshot,
+          stationName: orderItems.stationNameSnapshot,
+          categoryName: orderItems.categoryNameSnapshot,
+          quantity: orderItems.qty,
+          sales: sql<string>`${orderItems.lineSubtotal} + ${orderItems.addonsTotal}`,
+        })
+        .from(orderItems)
+        .innerJoin(orders, eq(orders.id, orderItems.orderId))
+        .where(and(eq(orders.branchId, input.branchId), eq(orders.status, "completed"), inArray(orders.id, completedOrderIds)))
+    : [];
+
+  const topItemsByName = new Map<string, { item_name: string; quantity: number; sales: number; orderIds: Set<string> }>();
+  for (const row of stationItemRows) {
+    const item = topItemsByName.get(row.itemName) ?? {
+      item_name: row.itemName,
+      quantity: 0,
+      sales: 0,
+      orderIds: new Set<string>(),
+    };
+    item.quantity += Number(row.quantity || 0);
+    item.sales += Number(row.sales || 0);
+    item.orderIds.add(row.orderId);
+    topItemsByName.set(row.itemName, item);
+  }
+  const topItems = [...topItemsByName.values()]
+    .map(({ orderIds, ...item }) => ({ ...item, order_count: orderIds.size }))
+    .sort((a, b) => b.quantity - a.quantity)
+    .slice(0, 5);
+
+  const stationNames = new Map<string, string>();
+  const stationRows = input.includeUsage
+    ? await db.select({ id: stations.id, name: stations.name }).from(stations).where(eq(stations.branchId, input.branchId))
+    : [];
+  for (const station of stationRows) stationNames.set(station.id, station.name);
+
+  const stationBreakdownByKey = new Map<string, {
+    station_id: string | null;
+    station_name: string;
+    category_name: string;
+    quantity: number;
+    sales: number;
+    inventory_cost: number;
+  }>();
+  for (const row of stationItemRows) {
+    const stationId = row.stationId ?? null;
+    const stationName =
+      row.stationName ??
+      (stationId ? stationNames.get(stationId) : null) ??
+      (row.categoryName ? "Unassigned station" : "Historical station attribution unavailable");
+    const categoryName = row.categoryName ?? "Historical category unavailable";
+    const key = `${stationId ?? stationName}\u0000${categoryName}`;
+    const aggregate = stationBreakdownByKey.get(key) ?? {
+      station_id: stationId,
+      station_name: stationName,
+      category_name: categoryName,
+      quantity: 0,
+      sales: 0,
+      inventory_cost: 0,
+    };
+    aggregate.quantity += Number(row.quantity || 0);
+    aggregate.sales += Number(row.sales || 0);
+    aggregate.inventory_cost += costByOrderItem[row.id] ?? 0;
+    stationBreakdownByKey.set(key, aggregate);
+  }
+
+  const stationExpenseRows = input.includeUsage
+    ? await db
+        .select({ stationId: operationalExpenses.stationId, total: sql<string>`coalesce(sum(${operationalExpenses.amount}), 0)` })
+        .from(operationalExpenses)
+        .where(and(
+          eq(operationalExpenses.branchId, input.branchId),
+          gte(operationalExpenses.expenseDate, input.startDate),
+          lte(operationalExpenses.expenseDate, input.endDate),
+          ne(operationalExpenses.status, "void"),
+        ))
+        .groupBy(operationalExpenses.stationId)
+    : [];
+  const stationCosts = stationExpenseRows.map((row) => ({
+    station_id: row.stationId,
+    station_name: row.stationId ? (stationNames.get(row.stationId) ?? "Station") : "Shared / unassigned",
+    amount: Number(row.total ?? 0),
+  }));
 
   const [expenseTotal] = await db
     .select({
@@ -88,20 +203,17 @@ export async function getDashboardSummary(input: {
       ),
     );
 
-  const paymentRows = await db
-    .select({
-      kind: payments.kind,
-      amount: payments.amount,
-    })
-    .from(payments)
-    .innerJoin(orders, eq(orders.id, payments.orderId))
-    .where(
-      and(
-        eq(orders.branchId, input.branchId),
-        gte(payments.paidAt, new Date(input.startAt)),
-        lt(payments.paidAt, new Date(input.endAt)),
-      ),
-    );
+  const paymentRows = completedOrderIds.length
+    ? await db
+        .select({
+          kind: payments.kind,
+          method: payments.method,
+          amount: payments.amount,
+        })
+        .from(payments)
+        .innerJoin(orders, eq(orders.id, payments.orderId))
+        .where(and(eq(orders.branchId, input.branchId), inArray(orders.id, completedOrderIds)))
+    : [];
 
   const orderPaymentNet = paymentRows.reduce(
     (sum, payment) => sum + Number(payment.amount || 0),
@@ -115,6 +227,11 @@ export async function getDashboardSummary(input: {
     (sum, payment) => sum + Math.abs(Math.min(0, Number(payment.amount || 0))),
     0,
   );
+  const paymentMethodsByName = new Map<string, number>();
+  for (const payment of paymentRows) {
+    const name = payment.method ?? "other";
+    paymentMethodsByName.set(name, (paymentMethodsByName.get(name) ?? 0) + Number(payment.amount || 0));
+  }
 
   const [lowStock] = await db
     .select({
@@ -146,6 +263,11 @@ export async function getDashboardSummary(input: {
     inventoryCost,
     costByOrder,
     otherCosts: Number(expenseTotal?.total ?? 0),
+    stationBreakdown: [...stationBreakdownByKey.values()],
+    stationCosts,
+    unallocatedInventoryCost,
+    topItems,
+    paymentMethods: [...paymentMethodsByName.entries()].map(([method, amount]) => ({ method, amount })),
     orderPaymentNet,
     orderPaymentCollected,
     orderPaymentRefunded,
@@ -159,8 +281,8 @@ async function getItemUsage(branchId: string, startAt: string, endAt: string) {
     .select({
       reportType: sql<"menu_item">`'menu_item'`,
       itemId: orderItems.itemId,
-      itemName: sql<string>`coalesce(${menuItems.name}, ${orderItems.nameSnapshot})`,
-      category: menuCategories.name,
+      itemName: orderItems.nameSnapshot,
+      category: orderItems.categoryNameSnapshot,
       unit: sql<string | null>`null`,
       quantity: sql<string>`coalesce(sum(${orderItems.qty}), 0)`,
       completedQuantity: sql<string>`coalesce(sum(case when ${orders.status} = 'completed' then ${orderItems.qty} else 0 end), 0)`,
@@ -171,8 +293,6 @@ async function getItemUsage(branchId: string, startAt: string, endAt: string) {
     })
     .from(orderItems)
     .innerJoin(orders, eq(orders.id, orderItems.orderId))
-    .leftJoin(menuItems, eq(menuItems.id, orderItems.itemId))
-    .leftJoin(menuCategories, eq(menuCategories.id, menuItems.categoryId))
     .where(
       and(
         eq(orders.branchId, branchId),
@@ -180,7 +300,7 @@ async function getItemUsage(branchId: string, startAt: string, endAt: string) {
         lt(orders.createdAt, new Date(endAt)),
       ),
     )
-    .groupBy(orderItems.itemId, orderItems.nameSnapshot, menuItems.name, menuCategories.name)
+    .groupBy(orderItems.itemId, orderItems.nameSnapshot, orderItems.categoryNameSnapshot)
     .orderBy(sql`sum(${orderItems.qty}) desc`);
 
   const inventoryUsage = await db

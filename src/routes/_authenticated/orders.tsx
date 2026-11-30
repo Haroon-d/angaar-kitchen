@@ -115,7 +115,7 @@ function OrdersPage() {
     queryKey: ["orders-list", branch?.id, dateRange.from, dateRange.to, businessDayStart],
     enabled: !!branch,
     refetchInterval: isToday ? 12000 : false,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: true,
     queryFn: async () => {
       const selectedPeriod = businessDateRangeUtcBounds(
         dateRange.from,
@@ -380,6 +380,14 @@ function OrdersPage() {
               <RotateCcw className="h-4 w-4" />
             </Button>
           )}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => updateSearch({ from: `${todayValue.slice(0, 4)}-01-01`, to: todayValue, status: "all" })}
+          >
+            View this year
+          </Button>
         </div>
         <div className="relative ml-auto">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -423,11 +431,21 @@ function OrdersPage() {
         <div className="flex h-40 items-center justify-center">
           <Loader2 className="h-5 w-5 animate-spin text-primary" />
         </div>
+      ) : q.isError ? (
+        <Card>
+          <CardContent className="py-10 text-center text-sm text-destructive">
+            <p>Orders could not be loaded. Check the connection and try again.</p>
+            <Button type="button" variant="outline" className="mt-3" onClick={() => q.refetch()}>
+              Retry
+            </Button>
+          </CardContent>
+        </Card>
       ) : filtered.length === 0 ? (
         <Card>
           <CardContent className="py-16 text-center text-sm text-muted-foreground">
             <Receipt className="mx-auto mb-3 h-8 w-8 opacity-50" />
-            No orders match this view.
+            <p>No orders match the selected dates and status.</p>
+            {isToday && <p className="mt-2">Older completed orders may be available. Use “View this year” to check.</p>}
           </CardContent>
         </Card>
       ) : (

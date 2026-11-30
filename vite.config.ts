@@ -13,7 +13,7 @@ const nitroPreset = process.env.NITRO_PRESET ?? "vercel";
 // and build with Nitro. Vercel stays the default preset; Hostinger can set
 // NITRO_PRESET=node_server to produce a long-running Node.js server bundle.
 export default defineConfig({
-  cloudflare: false,
+  nitro: false,
   plugins: [nitro({ preset: nitroPreset })],
   tanstackStart: {
     server: { entry: "server" },

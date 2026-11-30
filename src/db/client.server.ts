@@ -8,6 +8,21 @@ if (!connectionString) {
   throw new Error("DATABASE_URL is required for the PostgreSQL database client.");
 }
 
+if (process.env.NODE_ENV !== "production" && process.env.DATABASE_ALLOW_LIVE_DEV !== "true") {
+  try {
+    const databaseUrl = new URL(connectionString);
+    const databaseName = decodeURIComponent(databaseUrl.pathname.replace(/^\//, ""));
+    if (databaseName === "angaar_kitchen") {
+      throw new Error(
+        "Local development is blocked from connecting to angaar_kitchen. Use an isolated database, or set DATABASE_ALLOW_LIVE_DEV=true for an explicitly approved session.",
+      );
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("Local development is blocked")) throw error;
+    throw new Error("DATABASE_URL must be a valid PostgreSQL connection URL.");
+  }
+}
+
 const globalForDb = globalThis as typeof globalThis & {
   __angaarPgPool?: Pool;
   __angaarPgPoolErrorHandlerAttached?: boolean;

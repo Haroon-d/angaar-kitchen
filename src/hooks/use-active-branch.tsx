@@ -25,6 +25,8 @@ type Branch = {
   phone: string | null;
   delivery_fee?: number | string | null;
   finance_cutover_at?: string | null;
+  service_charge_enabled?: boolean;
+  service_charge_rate?: number | string | null;
   is_active: boolean;
 };
 

@@ -25,6 +25,7 @@ import {
   Banknote,
   Gift,
   BriefcaseBusiness,
+  BarChart3,
 } from "lucide-react";
 import { POSTGRES_SESSION_STORAGE_KEY } from "@/integrations/postgres/auth-middleware";
 import { supabase } from "@/integrations/supabase/client";
@@ -373,6 +374,12 @@ const NAV: Array<{
   permission: AppPermission;
 }> = [
   { label: "Dashboard", to: "/dashboard", icon: LayoutDashboard, permission: "dashboard:view" },
+  {
+    label: "Station sales",
+    to: "/station-sales",
+    icon: BarChart3,
+    permission: "station-sales:view",
+  },
   { label: "POS", to: "/pos", icon: ScrollText, permission: "pos:use" },
   { label: "Orders", to: "/orders", icon: Receipt, permission: "orders:view" },
   { label: "Customers", to: "/customers", icon: UserRound, permission: "customers:view" },

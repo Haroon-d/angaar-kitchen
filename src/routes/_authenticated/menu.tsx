@@ -29,9 +29,15 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { formatMoney } from "@/lib/format";
+import { MENU_STATIONS, stationLabel } from "@/lib/stations";
 import { cloudinaryImageSrcSet, optimizeCloudinaryImageUrl } from "@/lib/image-delivery";
+import { isPostgresAuthEnabled } from "@/lib/auth-backend";
+import { BulkCategoryItems } from "@/components/menu/bulk-category-items";
+import { StationManagement } from "@/components/menu/station-management";
 
 export const Route = createFileRoute("/_authenticated/menu")({ component: MenuPage });
+
+const UNCATEGORIZED = "__uncategorized__";
 
 function MenuPage() {
   const { branch, restaurant } = useActiveBranch();
@@ -63,7 +69,7 @@ function MenuPage() {
         .eq("branch_id", branch!.id)
         .order("sort_order")
         .order("name");
-      if (activeCat) q = q.eq("category_id", activeCat);
+      if (activeCat && activeCat !== UNCATEGORIZED) q = q.eq("category_id", activeCat);
       const { data, error } = await q;
       if (error) throw error;
       return data ?? [];
@@ -82,6 +88,15 @@ function MenuPage() {
     },
   });
   const costByItem = new Map((costsQ.data ?? []).map((row: any) => [row.menu_item_id, row]));
+  const menuDataError = catsQ.isError || itemsQ.isError || costsQ.isError;
+  const visibleItems =
+    activeCat === UNCATEGORIZED
+      ? (itemsQ.data ?? []).filter((item: any) => item.category_id == null)
+      : itemsQ.data ?? [];
+
+  async function retryMenuData() {
+    await Promise.all([catsQ.refetch(), itemsQ.refetch(), costsQ.refetch()]);
+  }
 
   if (!branch)
     return <div className="p-8 text-center text-muted-foreground">Select a branch first.</div>;
@@ -108,6 +123,37 @@ function MenuPage() {
         </div>
       </div>
 
+      {menuDataError && (
+        <Card role="alert" className="border-destructive/40">
+          <CardContent className="flex flex-wrap items-center justify-between gap-3 py-4">
+            <div>
+              <p className="font-medium">Some menu data could not be loaded.</p>
+              <p className="text-sm text-muted-foreground">
+                The lists or food-cost figures may be incomplete. Try loading them again.
+              </p>
+            </div>
+            <Button type="button" variant="outline" onClick={() => void retryMenuData()}>
+              Retry
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
+      {isPostgresAuthEnabled() && (
+        <StationManagement branchId={branch.id} categories={catsQ.data ?? []} />
+      )}
+
+      {isPostgresAuthEnabled() &&
+        activeCat &&
+        (activeCat === UNCATEGORIZED || catsQ.data?.some((category: any) => category.id === activeCat)) && (
+          <BulkCategoryItems
+            key={activeCat}
+            branchId={branch.id}
+            categories={catsQ.data ?? []}
+            activeCategoryId={activeCat}
+          />
+        )}
+
       <div className="grid min-w-0 gap-6 lg:grid-cols-[260px_minmax(0,1fr)]">
         <Card className="min-w-0">
           <CardHeader>
@@ -119,6 +165,12 @@ function MenuPage() {
               className={`w-full rounded-md px-3 py-2 text-left text-sm ${!activeCat ? "bg-primary/15 text-primary" : "hover:bg-muted"}`}
             >
               All items
+            </button>
+            <button
+              onClick={() => setActiveCat(UNCATEGORIZED)}
+              className={`w-full rounded-md px-3 py-2 text-left text-sm ${activeCat === UNCATEGORIZED ? "bg-primary/15 text-primary" : "hover:bg-muted"}`}
+            >
+              Uncategorized
             </button>
             {catsQ.data?.length === 0 && (
               <p className="px-3 py-4 text-sm text-muted-foreground">No categories yet.</p>
@@ -144,20 +196,24 @@ function MenuPage() {
         <Card className="min-w-0">
           <CardHeader>
             <CardTitle className="text-base">
-              {activeCat ? catsQ.data?.find((c: any) => c.id === activeCat)?.name : "All items"}
+              {activeCat === UNCATEGORIZED
+                ? "Uncategorized"
+                : activeCat
+                  ? catsQ.data?.find((c: any) => c.id === activeCat)?.name
+                  : "All items"}
             </CardTitle>
           </CardHeader>
           <CardContent className="min-w-0">
             {itemsQ.isLoading ? (
               <Loader2 className="h-5 w-5 animate-spin" />
-            ) : itemsQ.data?.length === 0 ? (
+            ) : visibleItems.length === 0 ? (
               <div className="py-12 text-center text-muted-foreground">
                 <ChefHat className="mx-auto mb-3 h-8 w-8" />
                 No items yet.
               </div>
             ) : (
               <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                {itemsQ.data?.map((it: any) => {
+                {visibleItems.map((it: any) => {
                   const cost = costByItem.get(it.id) as any;
                   const recipeCost = Number(cost?.recipe_cost ?? 0);
                   const foodPct = Number(cost?.food_cost_percent ?? 0);
@@ -193,6 +249,9 @@ function MenuPage() {
                         </div>
                       </div>
                       <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+                        {!isPostgresAuthEnabled() && (
+                          <Badge variant="outline">{stationLabel(it.station)}</Badge>
+                        )}
                         <Badge
                           variant="outline"
                           className={
@@ -346,13 +405,14 @@ function CategoryDialog({
 }
 
 const ItemSchema = z.object({
-  category_id: z.string().uuid(),
+  category_id: z.string().uuid().nullable(),
   name: z.string().min(1).max(80),
   description: z.string().max(500).optional().nullable(),
   image_url: z.string().url().optional().nullable(),
   base_price: z.number().min(0),
   is_available: z.boolean(),
   is_veg: z.boolean().nullable(),
+  station: z.enum(["bbq", "bread", "kitchen"]).nullable(),
   is_best_seller: z.boolean(),
   is_chef_recommended: z.boolean(),
   is_popular: z.boolean(),
@@ -375,13 +435,14 @@ function ItemDialog({
 }) {
   const [open, setOpen] = useState(false);
   const [f, setF] = useState({
-    category_id: item?.category_id ?? categories[0]?.id ?? "",
+    category_id: item?.category_id ?? (categories[0]?.id ?? UNCATEGORIZED),
     name: item?.name ?? "",
     description: item?.description ?? "",
     image_url: item?.image_url ?? "",
     base_price: String(item?.base_price ?? "0"),
     is_available: item?.is_available ?? true,
     is_veg: item?.is_veg ?? null,
+    station: item?.station ?? "unassigned",
     is_best_seller: item?.is_best_seller ?? false,
     is_chef_recommended: item?.is_chef_recommended ?? false,
     is_popular: item?.is_popular ?? false,
@@ -395,11 +456,13 @@ function ItemDialog({
     e.preventDefault();
     const p = ItemSchema.safeParse({
       ...f,
+      category_id: f.category_id === UNCATEGORIZED ? null : f.category_id,
       base_price: Number(f.base_price),
       prep_time_min: Number(f.prep_time_min),
       description: f.description || null,
       image_url: f.image_url || null,
       is_veg: f.is_veg,
+      station: f.station === "unassigned" ? null : f.station,
       spice_level: f.spice_level || null,
       serving_size: f.serving_size || null,
     });
@@ -427,7 +490,7 @@ function ItemDialog({
             <Pencil className="h-4 w-4" />
           </Button>
         ) : (
-          <Button disabled={categories.length === 0}>
+          <Button>
             <Plus className="mr-2 h-4 w-4" />
             Item
           </Button>
@@ -445,6 +508,7 @@ function ItemDialog({
                 <SelectValue placeholder="Select category" />
               </SelectTrigger>
               <SelectContent>
+                <SelectItem value={UNCATEGORIZED}>Uncategorized</SelectItem>
                 {categories.map((c) => (
                   <SelectItem key={c.id} value={c.id}>
                     {c.name}
@@ -457,6 +521,24 @@ function ItemDialog({
             <Label>Name</Label>
             <Input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required />
           </div>
+          {!isPostgresAuthEnabled() && (
+            <div className="space-y-1.5">
+              <Label>Preparation station</Label>
+              <Select value={f.station} onValueChange={(station) => setF({ ...f, station })}>
+                <SelectTrigger>
+                  <SelectValue placeholder="Choose a station" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="unassigned">Unassigned</SelectItem>
+                  {MENU_STATIONS.map((station) => (
+                    <SelectItem key={station.value} value={station.value}>
+                      {station.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
           <div className="space-y-1.5">
             <Label>Description</Label>
             <Textarea

@@ -141,6 +141,41 @@
       "when": 1790985600000,
       "tag": "0019_finance_profit_reserve",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1792515338985,
+      "tag": "0020_faithful_grey_gargoyle",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1795860831113,
+      "tag": "0021_dynamic_station_categories",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1795900000000,
+      "tag": "0022_station_cost_attribution",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1795900000001,
+      "tag": "0023_preserve_station_history",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1795900000002,
+      "tag": "0024_uncategorized_menu_items",
+      "breakpoints": true
     }
   ]
 }

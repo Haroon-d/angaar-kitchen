@@ -34,6 +34,7 @@ import {
   revealFinanceReservePostgres,
 } from "@/lib/finance-reserve.postgres.functions";
 import { isPostgresAuthEnabled } from "@/lib/auth-backend";
+import { listStationsPostgres } from "@/lib/station.postgres.functions";
 import { useActiveBranch } from "@/hooks/use-active-branch";
 import { isManager, useMyRoles } from "@/hooks/use-auth";
 import {
@@ -205,6 +206,7 @@ type Expense = {
   id: string;
   branch_id: string;
   category_id: string | null;
+  station_id: string | null;
   expense_date: string | Date;
   title: string;
   vendor: string | null;
@@ -225,6 +227,7 @@ type RecurringExpense = {
   id: string;
   branch_id: string;
   category_id: string | null;
+  station_id: string | null;
   title: string;
   vendor: string | null;
   amount: number | string;
@@ -241,6 +244,7 @@ type RecurringExpense = {
 type ExpenseFormState = {
   title: string;
   category_id: string;
+  station_id: string;
   expense_date: string;
   vendor: string;
   reference_no: string;
@@ -318,6 +322,7 @@ const ExpenseSchema = z
   .object({
     title: z.string().trim().min(1).max(120),
     category_id: z.string().uuid().nullable(),
+    station_id: z.string().uuid().nullable(),
     expense_date: z.string().min(1),
     vendor: z.string().trim().max(120).optional().nullable(),
     reference_no: z.string().trim().max(120).optional().nullable(),
@@ -349,6 +354,7 @@ const RecurringExpenseSchema = z
   .object({
     title: z.string().trim().min(1).max(120),
     category_id: z.string().uuid().nullable(),
+    station_id: z.string().uuid().nullable(),
     vendor: z.string().trim().max(120).optional().nullable(),
     amount: z.number().positive(),
     frequency: z.enum(["daily", "weekly", "monthly"]),
@@ -668,6 +674,11 @@ function ExpensesWorkspace({
   const [recurringSyncKey, setRecurringSyncKey] = useState("");
 
   const categoriesQ = useExpenseCategories(branchId);
+  const stationsQ = useQuery({
+    queryKey: ["stations", branchId],
+    queryFn: () => listStationsPostgres({ data: { branchId } }),
+  });
+  const stationNameById = new Map((stationsQ.data ?? []).map((station) => [station.id, station.name]));
   const recurringQ = useRecurringExpenses(branchId);
   const accountsQ = useFinanceAccounts(branchId);
   const movementsQ = useFinanceMovements(branchId, startDate, endDate, businessDayStart);
@@ -690,6 +701,23 @@ function ExpensesWorkspace({
       return (data ?? []) as Expense[];
     },
   });
+  const financeDataQueries = [
+    categoriesQ,
+    stationsQ,
+    recurringQ,
+    accountsQ,
+    movementsQ,
+    closureQ,
+    positionsQ,
+    obligationsQ,
+    dueExpensesQ,
+    expensesQ,
+  ];
+  const financeDataError = financeDataQueries.some((query) => query.isError);
+
+  async function retryFinanceData() {
+    await Promise.all(financeDataQueries.map((query) => query.refetch()));
+  }
 
   const expenses = useMemo(() => expensesQ.data ?? [], [expensesQ.data]);
   const accounts = useMemo(() => accountsQ.data ?? [], [accountsQ.data]);
@@ -902,6 +930,23 @@ function ExpensesWorkspace({
         )}
       </div>
 
+      {financeDataError && (
+        <Card role="alert" className="border-destructive/40">
+          <CardContent className="flex flex-wrap items-center justify-between gap-3 py-4">
+            <div>
+              <p className="font-medium">Some finance data could not be loaded.</p>
+              <p className="text-sm text-muted-foreground">
+                Cost and balance figures may be incomplete. Try loading them again before recording
+                a payment or closing the day.
+              </p>
+            </div>
+            <Button type="button" variant="outline" onClick={() => void retryFinanceData()}>
+              Retry
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
       {manager && (
         <FinancePositionOverview
           positions={positions}
@@ -1101,6 +1146,7 @@ function ExpensesWorkspace({
                       <th className="py-2 pr-4">Date</th>
                       <th className="pr-4">Expense</th>
                       <th className="pr-4">Category</th>
+                      <th className="pr-4">Station</th>
                       <th className="pr-4">Source</th>
                       <th className="pr-4">Status</th>
                       <th className="pr-4">Reference</th>
@@ -1114,6 +1160,7 @@ function ExpensesWorkspace({
                         key={expense.id}
                         expense={expense}
                         branchId={branchId}
+                        stationName={expense.station_id ? stationNameById.get(expense.station_id) ?? "Station" : "Shared / unassigned"}
                         categories={categoriesQ.data ?? []}
                         accounts={accounts}
                         accountBalances={currentAccountBalances}
@@ -1134,7 +1181,7 @@ function ExpensesWorkspace({
                     {visibleExpenses.length === 0 && (
                       <tr>
                         <td
-                          colSpan={manager ? 8 : 7}
+                          colSpan={manager ? 9 : 8}
                           className="py-10 text-center text-muted-foreground"
                         >
                           No operational expenses in this period.
@@ -1993,6 +2040,7 @@ function PayExpenseGroupDialog({
           const { error: insertError } = await db.from("operational_expenses").insert({
             branch_id: expense.branch_id,
             category_id: expense.category_id,
+            station_id: expense.station_id,
             expense_date: paymentDate,
             title: expense.title,
             vendor: expense.vendor,
@@ -2646,6 +2694,7 @@ async function materializeRecurringExpensesForDate({
   const rows = missingTemplates.map((template) => ({
     branch_id: branchId,
     category_id: template.category_id,
+    station_id: template.station_id,
     expense_date: businessDate,
     title: template.title,
     vendor: template.vendor,
@@ -3106,6 +3155,7 @@ function DayEndPanel({
 function ExpenseRow({
   expense,
   branchId,
+  stationName,
   categories,
   accounts,
   accountBalances,
@@ -3118,6 +3168,7 @@ function ExpenseRow({
 }: {
   expense: Expense;
   branchId: string;
+  stationName: string;
   categories: ExpenseCategory[];
   accounts: FinanceAccount[];
   accountBalances: FinanceAccountBalanceMap;
@@ -3175,6 +3226,7 @@ function ExpenseRow({
       <td className="max-w-[180px] truncate pr-4">
         {expense.operational_expense_categories?.name || "Uncategorized"}
       </td>
+      <td className="max-w-[160px] truncate pr-4 text-muted-foreground">{stationName}</td>
       <td className="max-w-[160px] truncate pr-4 text-muted-foreground">
         {accountName || "Not set"}
       </td>
@@ -3615,11 +3667,17 @@ function ExpenseDialog({
   trigger?: ReactNode;
 }) {
   const qc = useQueryClient();
+  const stationsQ = useQuery({
+    queryKey: ["stations", branchId],
+    queryFn: () => listStationsPostgres({ data: { branchId } }),
+  });
+  const stations = stationsQ.data ?? [];
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [f, setF] = useState<ExpenseFormState>({
     title: expense?.title ?? "",
     category_id: expense?.category_id ?? "none",
+    station_id: expense?.station_id ?? "none",
     expense_date: toDateInputValue(expense?.expense_date) || businessDateInputValue(businessDayStart),
     vendor: expense?.vendor ?? "",
     reference_no: expense?.reference_no ?? "",
@@ -3657,6 +3715,7 @@ function ExpenseDialog({
     const parsed = ExpenseSchema.safeParse({
       ...f,
       category_id: f.category_id === "none" ? null : f.category_id,
+      station_id: f.station_id === "none" ? null : f.station_id,
       payment_method: f.payment_method === "none" ? null : f.payment_method,
       finance_account_id: f.finance_account_id === "none" ? null : f.finance_account_id,
       amount: Number(f.amount),
@@ -3780,6 +3839,28 @@ function ExpenseDialog({
                     ))}
                 </SelectContent>
               </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Cost assignment</Label>
+              <Select
+                value={f.station_id}
+                onValueChange={(station_id) => setF({ ...f, station_id })}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">Shared / unassigned</SelectItem>
+                  {stations.map((station) => (
+                    <SelectItem key={station.id} value={station.id}>
+                      {station.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                Assign direct costs to a station. Shared costs stay outside station profit totals.
+              </p>
             </div>
             <div className="space-y-1.5">
               <Label>Status</Label>
@@ -4130,11 +4211,17 @@ function RecurringExpenseDialog({
   symbol: string;
 }) {
   const qc = useQueryClient();
+  const stationsQ = useQuery({
+    queryKey: ["stations", branchId],
+    queryFn: () => listStationsPostgres({ data: { branchId } }),
+  });
+  const stations = stationsQ.data ?? [];
   const [open, setOpen] = useState(false);
   const defaultStartDate = toDateInputValue(recurringExpense?.start_date) || todayValue;
   const [f, setF] = useState({
     title: recurringExpense?.title ?? "",
     category_id: recurringExpense?.category_id ?? "none",
+    station_id: recurringExpense?.station_id ?? "none",
     vendor: recurringExpense?.vendor ?? "",
     amount: String(recurringExpense?.amount ?? "0"),
     frequency: recurringExpense?.frequency ?? "daily",
@@ -4156,6 +4243,7 @@ function RecurringExpenseDialog({
     const parsed = RecurringExpenseSchema.safeParse({
       ...f,
       category_id: f.category_id === "none" ? null : f.category_id,
+      station_id: f.station_id === "none" ? null : f.station_id,
       vendor: f.vendor || null,
       amount: Number(f.amount),
       frequency: f.frequency,
@@ -4241,6 +4329,21 @@ function RecurringExpenseDialog({
                         {category.name}
                       </SelectItem>
                     ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Cost assignment</Label>
+              <Select
+                value={f.station_id}
+                onValueChange={(station_id) => setF({ ...f, station_id })}
+              >
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">Shared / unassigned</SelectItem>
+                  {stations.map((station) => (
+                    <SelectItem key={station.id} value={station.id}>{station.name}</SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </div>

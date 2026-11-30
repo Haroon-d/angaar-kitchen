@@ -137,6 +137,8 @@ export type Database = {
           created_at: string;
           customer_dues_cutoff_at: string | null;
           delivery_fee: string;
+          service_charge_enabled: boolean;
+          service_charge_rate: string;
           finance_cutover_at: string | null;
           id: string;
           inventory_locked_before: string | null;
@@ -153,6 +155,8 @@ export type Database = {
           created_at?: string;
           customer_dues_cutoff_at?: string | null;
           delivery_fee?: string;
+          service_charge_enabled?: boolean;
+          service_charge_rate?: string;
           finance_cutover_at?: string | null;
           id?: string;
           inventory_locked_before?: string | null;
@@ -169,6 +173,8 @@ export type Database = {
           created_at?: string;
           customer_dues_cutoff_at?: string | null;
           delivery_fee?: string;
+          service_charge_enabled?: boolean;
+          service_charge_rate?: string;
           finance_cutover_at?: string | null;
           id?: string;
           inventory_locked_before?: string | null;
@@ -310,6 +316,7 @@ export type Database = {
           is_veg: boolean | null;
           name: string;
           prep_time_min: number | null;
+          station: string | null;
           sort_order: number;
           updated_at: string;
         };
@@ -325,6 +332,7 @@ export type Database = {
           is_veg?: boolean | null;
           name: string;
           prep_time_min?: number | null;
+          station?: string | null;
           sort_order?: number;
           updated_at?: string;
         };
@@ -340,6 +348,7 @@ export type Database = {
           is_veg?: boolean | null;
           name?: string;
           prep_time_min?: number | null;
+          station?: string | null;
           sort_order?: number;
           updated_at?: string;
         };
@@ -470,6 +479,7 @@ export type Database = {
           notes: string | null;
           order_id: string;
           qty: number;
+          station_snapshot: string | null;
           unit_price: number;
           variant_id: string | null;
           variant_snapshot: string | null;
@@ -483,6 +493,7 @@ export type Database = {
           notes?: string | null;
           order_id: string;
           qty: number;
+          station_snapshot?: string | null;
           unit_price: number;
           variant_id?: string | null;
           variant_snapshot?: string | null;
@@ -496,6 +507,7 @@ export type Database = {
           notes?: string | null;
           order_id?: string;
           qty?: number;
+          station_snapshot?: string | null;
           unit_price?: number;
           variant_id?: string | null;
           variant_snapshot?: string | null;
@@ -588,6 +600,8 @@ export type Database = {
           order_no: string;
           payment_status: Database["public"]["Enums"]["payment_status_t"];
           receipt_print_count: number;
+          service_charge_total: number;
+          service_charge_rate_snapshot: number;
           status: Database["public"]["Enums"]["order_status"];
           subtotal: number;
           table_label: string | null;
@@ -615,6 +629,8 @@ export type Database = {
           order_no: string;
           payment_status?: Database["public"]["Enums"]["payment_status_t"];
           receipt_print_count?: number;
+          service_charge_total?: number;
+          service_charge_rate_snapshot?: number;
           status?: Database["public"]["Enums"]["order_status"];
           subtotal?: number;
           table_label?: string | null;
@@ -642,6 +658,8 @@ export type Database = {
           order_no?: string;
           payment_status?: Database["public"]["Enums"]["payment_status_t"];
           receipt_print_count?: number;
+          service_charge_total?: number;
+          service_charge_rate_snapshot?: number;
           status?: Database["public"]["Enums"]["order_status"];
           subtotal?: number;
           table_label?: string | null;
@@ -862,6 +880,20 @@ export type Database = {
       [_ in never]: never;
     };
     Functions: {
+      get_station_sales_report: {
+        Args: {
+          _branch_id: string;
+          _business_day_start: string;
+          _end_at: string;
+          _start_at: string;
+        };
+        Returns: {
+          business_date: string;
+          quantity: number;
+          sales: number;
+          station: string;
+        }[];
+      };
       adjust_order_discount: {
         Args: { _discount: number; _order_id: string; _reason?: string };
         Returns: {

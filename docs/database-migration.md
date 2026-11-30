@@ -13,17 +13,40 @@ Drizzle. Until cutover, Supabase remains the live source of truth.
   cutover.
 - Put local-only migration values such as `DATABASE_URL`, `SESSION_SECRET`, and
   `SUPABASE_SERVICE_ROLE_KEY` in `.env.local` when possible.
+- Drizzle CLI operations refuse the `angaar_kitchen` target unless
+  `DATABASE_MIGRATION_TARGET_CONFIRMATION=angaar_kitchen` is explicitly supplied. This is only an
+  intentional-target guard; it does not establish that the database is safe to migrate. Do not set
+  it until the migration history and live schema have been reconciled and a verified recovery
+  backup exists.
 
 ## Current Preview Status
 
-- `postgres-migration` preview is wired to Neon PostgreSQL.
-- Real Supabase data was imported into Neon for preview testing.
-- Row-count validation, integrity validation, password audit, and production build passed.
-- Supabase remains the live source of truth until production cutover.
-- Do not run another import until the final production cutover window, unless intentionally
-  refreshing preview test data.
+- The active local preview is wired to an isolated disposable PostgreSQL restore, not the original
+  restaurant database and not a live-synced source.
+- The Supabase/Neon preview and cutover notes below record earlier work. Use the current
+  reconciliation section below for the latest local database findings.
+- Do not run another import or replace the disposable preview database without preserving its
+  current state and confirming the intended source and target.
 
-## Latest Pre-Production Check
+## Restaurant Database Reconciliation (2026-11-30)
+
+- The local restaurant database remains unchanged. Its migration history contains `0000`–`0005`,
+  while the schema already contains a number of later objects. Do not run `db:migrate`, `db:push`,
+  or direct migration SQL against it until the history and existing objects are reconciled.
+- A verified backup was restored into isolated disposable PostgreSQL databases. Migrations
+  `0006`–`0019` and `0021`–`0024` were applied there in separate transactions. Migration `0020`
+  was not replayed because its legacy schema objects were already present. The migration-history
+  table was not changed; rollback was not tested.
+- The restored copy has 146 orders, 405 order lines, 145 payments, 110 expenses, 104 menu items,
+  and 13 categories. It has no station setup or linked station expenses. All 405 historic order
+  lines lack category/station snapshots, and current menu items have no legacy station tags. Do
+  not infer historic attribution from current menu categories.
+- The local preview at `http://127.0.0.1:8080` uses this disposable copy. It is not live-synced.
+- Production migration history repair, the inventory cost-layer discrepancy, a reviewed rollback
+  procedure, and an approved policy for any historical accounting allocation remain open release
+  gates. No production database write or deployment has been performed.
+
+## Historical Pre-Production Check (2026-06-12)
 
 Date: 2026-06-12
 
@@ -41,7 +64,7 @@ Important: do not import the fresh export into the current PostgreSQL database w
 intentional refresh plan. For production cutover, use a fresh empty PostgreSQL database, or take a
 backup of the current target and explicitly replace it during the final cutover window.
 
-## Final Closed-Window Merge
+## Historical Closed-Window Merge (2026-06-12)
 
 Date: 2026-06-12
 

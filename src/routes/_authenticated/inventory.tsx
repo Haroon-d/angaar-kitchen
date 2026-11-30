@@ -403,7 +403,7 @@ function StockTab({
             <CardTitle>Ingredients</CardTitle>
             <CardDescription>Raw materials tracked per branch.</CardDescription>
           </div>
-          {manager && <IngredientDialog branchId={branchId} />}
+          {manager && <IngredientDialog branchId={branchId} symbol={symbol} />}
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="relative max-w-sm">
@@ -481,7 +481,7 @@ function StockTab({
                         {manager && (
                           <td className="text-right">
                             <div className="flex justify-end gap-1">
-                              <IngredientDialog branchId={branchId} item={item} />
+                              <IngredientDialog branchId={branchId} item={item} symbol={symbol} />
                               <Button
                                 variant="ghost"
                                 size="icon"
@@ -522,13 +522,19 @@ const IngredientSchema = z.object({
   base_unit: z.enum(["g", "ml", "piece"]),
   display_unit: z.string().min(1).max(30),
   display_unit_factor: z.number().positive(),
-  current_qty: z.number(),
   reorder_level: z.number().min(0),
-  average_cost: z.number().min(0),
   is_active: z.boolean(),
 });
 
-function IngredientDialog({ branchId, item }: { branchId: string; item?: any }) {
+function IngredientDialog({
+  branchId,
+  item,
+  symbol,
+}: {
+  branchId: string;
+  item?: any;
+  symbol: string;
+}) {
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -541,9 +547,6 @@ function IngredientDialog({ branchId, item }: { branchId: string; item?: any }) 
     base_unit: initialBaseUnit,
     entry_unit: initialEntryUnit,
     conversion_factor: initialFactor,
-    current_qty: String(
-      quantityFromBase(item?.current_qty ?? "0", initialBaseUnit, initialEntryUnit, initialFactor),
-    ),
     reorder_level: String(
       quantityFromBase(
         item?.reorder_level ?? "0",
@@ -551,9 +554,6 @@ function IngredientDialog({ branchId, item }: { branchId: string; item?: any }) 
         initialEntryUnit,
         initialFactor,
       ),
-    ),
-    average_cost: String(
-      costFromBase(item?.average_cost ?? "0", initialBaseUnit, initialEntryUnit, initialFactor),
     ),
     is_active: item?.is_active ?? true,
   });
@@ -565,20 +565,8 @@ function IngredientDialog({ branchId, item }: { branchId: string; item?: any }) 
       category: f.category || null,
       display_unit: f.entry_unit,
       display_unit_factor: factorForUnit(f.base_unit, f.entry_unit, f.conversion_factor),
-      current_qty: quantityToBase(
-        Number(f.current_qty),
-        f.base_unit,
-        f.entry_unit,
-        f.conversion_factor,
-      ),
       reorder_level: quantityToBase(
         Number(f.reorder_level),
-        f.base_unit,
-        f.entry_unit,
-        f.conversion_factor,
-      ),
-      average_cost: costToBase(
-        Number(f.average_cost),
         f.base_unit,
         f.entry_unit,
         f.conversion_factor,
@@ -651,9 +639,7 @@ function IngredientDialog({ branchId, item }: { branchId: string; item?: any }) 
                     base_unit: v,
                     entry_unit: entryUnit,
                     conversion_factor: conversionFactor,
-                    current_qty: "0",
                     reorder_level: "0",
-                    average_cost: "0",
                   });
                 }}
                 disabled={!!item}
@@ -680,25 +666,9 @@ function IngredientDialog({ branchId, item }: { branchId: string; item?: any }) 
                     ...f,
                     entry_unit: v,
                     conversion_factor: newFactor,
-                    current_qty: String(
-                      quantityFromBase(
-                        quantityToBase(Number(f.current_qty), f.base_unit, oldUnit, oldFactor),
-                        f.base_unit,
-                        v,
-                        newFactor,
-                      ),
-                    ),
                     reorder_level: String(
                       quantityFromBase(
                         quantityToBase(Number(f.reorder_level), f.base_unit, oldUnit, oldFactor),
-                        f.base_unit,
-                        v,
-                        newFactor,
-                      ),
-                    ),
-                    average_cost: String(
-                      costFromBase(
-                        costToBase(Number(f.average_cost), f.base_unit, oldUnit, oldFactor),
                         f.base_unit,
                         v,
                         newFactor,
@@ -735,13 +705,15 @@ function IngredientDialog({ branchId, item }: { branchId: string; item?: any }) 
               </div>
             )}
             <div className="space-y-1.5">
-              <Label>Current qty ({shortUnitLabel(f.entry_unit)})</Label>
-              <Input
-                type="number"
-                step="0.001"
-                value={f.current_qty}
-                onChange={(e) => setF({ ...f, current_qty: e.target.value })}
-              />
+              <Label>On hand</Label>
+              <div className="flex h-10 items-center rounded-md border border-border bg-muted/25 px-3 font-mono text-sm">
+                {qtyLabel(
+                  item?.current_qty ?? 0,
+                  f.base_unit,
+                  f.entry_unit,
+                  f.conversion_factor,
+                )}
+              </div>
             </div>
             <div className="space-y-1.5">
               <Label>Reorder level ({shortUnitLabel(f.entry_unit)})</Label>
@@ -753,19 +725,27 @@ function IngredientDialog({ branchId, item }: { branchId: string; item?: any }) 
               />
             </div>
             <div className="space-y-1.5">
-              <Label>Avg cost / {shortUnitLabel(f.entry_unit)}</Label>
-              <Input
-                type="number"
-                step="0.000001"
-                value={f.average_cost}
-                onChange={(e) => setF({ ...f, average_cost: e.target.value })}
-              />
+              <Label>Average cost</Label>
+              <div className="flex h-10 items-center rounded-md border border-border bg-muted/25 px-3 font-mono text-sm">
+                {costLabel(
+                  item?.average_cost ?? 0,
+                  f.base_unit,
+                  symbol,
+                  f.entry_unit,
+                  f.conversion_factor,
+                )}
+              </div>
             </div>
             <div className="flex items-center gap-2 pt-6">
               <Switch checked={f.is_active} onCheckedChange={(v) => setF({ ...f, is_active: v })} />
               <Label>Active</Label>
             </div>
           </div>
+          <p className="text-sm text-muted-foreground">
+            Stock and average cost are managed through inventory transactions. New ingredients start
+            at zero stock; record receipts in Purchases or corrections in Adjustments and Physical
+            Counts.
+          </p>
           <DialogFooter>
             <Button type="submit" disabled={loading}>
               {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Save

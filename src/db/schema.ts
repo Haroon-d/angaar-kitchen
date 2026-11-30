@@ -1,7 +1,9 @@
 import { sql } from "drizzle-orm";
 import {
   boolean,
+  check,
   date,
+  foreignKey,
   index,
   integer,
   jsonb,
@@ -188,6 +190,8 @@ export const branches = pgTable(
     address: text("address"),
     phone: text("phone"),
     deliveryFee: numeric("delivery_fee", { precision: 12, scale: 2 }).default("0").notNull(),
+    serviceChargeEnabled: boolean("service_charge_enabled").default(false).notNull(),
+    serviceChargeRate: numeric("service_charge_rate", { precision: 5, scale: 2 }).default("0").notNull(),
     businessDayStartTime: time("business_day_start_time").default("10:00:00").notNull(),
     inventoryLockedBefore: timestamp("inventory_locked_before", { withTimezone: true }),
     customerDuesCutoffAt: timestamp("customer_dues_cutoff_at", { withTimezone: true }),
@@ -345,6 +349,27 @@ export const operatingHours = pgTable(
   ],
 );
 
+export const stations = pgTable(
+  "stations",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    branchId: uuid("branch_id")
+      .notNull()
+      .references(() => branches.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    sortOrder: integer("sort_order").default(0).notNull(),
+    createdAt,
+    updatedAt,
+  },
+  (table) => [
+    uniqueIndex("stations_branch_name_unique").on(
+      table.branchId,
+      sql`lower(${table.name})`,
+    ),
+    uniqueIndex("stations_branch_id_id_unique").on(table.branchId, table.id),
+  ],
+);
+
 export const menuCategories = pgTable(
   "menu_categories",
   {
@@ -352,6 +377,7 @@ export const menuCategories = pgTable(
     branchId: uuid("branch_id")
       .notNull()
       .references(() => branches.id, { onDelete: "cascade" }),
+    stationId: uuid("station_id"),
     name: text("name").notNull(),
     description: text("description"),
     imageUrl: text("image_url"),
@@ -360,16 +386,24 @@ export const menuCategories = pgTable(
     createdAt,
     updatedAt,
   },
-  (table) => [index("menu_categories_branch_idx").on(table.branchId)],
+  (table) => [
+    index("menu_categories_branch_idx").on(table.branchId),
+    index("menu_categories_station_idx").on(table.stationId),
+    foreignKey({
+      name: "menu_categories_branch_station_fk",
+      columns: [table.branchId, table.stationId],
+      foreignColumns: [stations.branchId, stations.id],
+    }).onDelete("no action"),
+  ],
 );
 
 export const menuItems = pgTable(
   "menu_items",
   {
     id: uuid("id").defaultRandom().primaryKey(),
-    categoryId: uuid("category_id")
-      .notNull()
-      .references(() => menuCategories.id, { onDelete: "cascade" }),
+    categoryId: uuid("category_id").references(() => menuCategories.id, {
+      onDelete: "set null",
+    }),
     branchId: uuid("branch_id")
       .notNull()
       .references(() => branches.id, { onDelete: "cascade" }),
@@ -383,6 +417,7 @@ export const menuItems = pgTable(
     isChefRecommended: boolean("is_chef_recommended").default(false).notNull(),
     isPopular: boolean("is_popular").default(false).notNull(),
     isNewItem: boolean("is_new_item").default(false).notNull(),
+    station: text("station"),
     spiceLevel: text("spice_level"),
     servingSize: text("serving_size"),
     prepTimeMin: integer("prep_time_min").default(15),
@@ -391,6 +426,10 @@ export const menuItems = pgTable(
     updatedAt,
   },
   (table) => [
+    check(
+      "menu_items_station_check",
+      sql`${table.station} is null or ${table.station} in ('bbq', 'bread', 'kitchen')`,
+    ),
     index("menu_items_branch_idx").on(table.branchId),
     index("menu_items_category_idx").on(table.categoryId),
   ],
@@ -613,6 +652,8 @@ export const orders = pgTable(
     discountTotal: numeric("discount_total", { precision: 12, scale: 2 }).default("0").notNull(),
     taxTotal: numeric("tax_total", { precision: 12, scale: 2 }).default("0").notNull(),
     deliveryFee: numeric("delivery_fee", { precision: 12, scale: 2 }).default("0").notNull(),
+    serviceChargeTotal: numeric("service_charge_total", { precision: 12, scale: 2 }).default("0").notNull(),
+    serviceChargeRateSnapshot: numeric("service_charge_rate_snapshot", { precision: 5, scale: 2 }).default("0").notNull(),
     grandTotal: numeric("grand_total", { precision: 12, scale: 2 }).default("0").notNull(),
     amountPaid: numeric("amount_paid", { precision: 12, scale: 2 }).default("0").notNull(),
     isCustomerPending: boolean("is_customer_pending").default(false).notNull(),
@@ -797,9 +838,20 @@ export const orderItems = pgTable(
     qty: integer("qty").notNull(),
     addonsTotal: numeric("addons_total", { precision: 12, scale: 2 }).default("0").notNull(),
     lineSubtotal: numeric("line_subtotal", { precision: 12, scale: 2 }).notNull(),
+    stationSnapshot: text("station_snapshot"),
+    categoryIdSnapshot: uuid("category_id_snapshot"),
+    categoryNameSnapshot: text("category_name_snapshot"),
+    stationIdSnapshot: uuid("station_id_snapshot"),
+    stationNameSnapshot: text("station_name_snapshot"),
     notes: text("notes"),
   },
-  (table) => [index("order_items_order_idx").on(table.orderId)],
+  (table) => [
+    check(
+      "order_items_station_snapshot_check",
+      sql`${table.stationSnapshot} is null or ${table.stationSnapshot} in ('bbq', 'bread', 'kitchen', 'unassigned')`,
+    ),
+    index("order_items_order_idx").on(table.orderId),
+  ],
 );
 
 export const orderItemAddons = pgTable("order_item_addons", {
@@ -1024,6 +1076,9 @@ export const inventoryMovements = pgTable(
     enteredUnit: text("entered_unit"),
     conversionFactor: numeric("conversion_factor", { precision: 18, scale: 6 }),
     relatedOrderId: uuid("related_order_id").references(() => orders.id, { onDelete: "set null" }),
+    relatedOrderItemId: uuid("related_order_item_id").references(() => orderItems.id, {
+      onDelete: "set null",
+    }),
     relatedPurchaseId: uuid("related_purchase_id").references(() => inventoryPurchases.id, {
       onDelete: "set null",
     }),
@@ -1035,6 +1090,7 @@ export const inventoryMovements = pgTable(
     index("inventory_movements_branch_created_idx").on(table.branchId, table.createdAt),
     index("inventory_movements_item_created_idx").on(table.inventoryItemId, table.createdAt),
     index("inventory_movements_order_idx").on(table.relatedOrderId),
+    index("inventory_movements_order_item_idx").on(table.relatedOrderItemId),
   ],
 );
 
@@ -1218,6 +1274,7 @@ export const recurringOperationalExpenses = pgTable(
     categoryId: uuid("category_id").references(() => operationalExpenseCategories.id, {
       onDelete: "set null",
     }),
+    stationId: uuid("station_id"),
     title: text("title").notNull(),
     vendor: text("vendor"),
     amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
@@ -1238,6 +1295,11 @@ export const recurringOperationalExpenses = pgTable(
       table.isActive,
       table.startDate,
     ),
+    foreignKey({
+      name: "recurring_operational_expenses_branch_station_fk",
+      columns: [table.branchId, table.stationId],
+      foreignColumns: [stations.branchId, stations.id],
+    }).onDelete("no action"),
   ],
 );
 
@@ -1251,6 +1313,7 @@ export const operationalExpenses = pgTable(
     categoryId: uuid("category_id").references(() => operationalExpenseCategories.id, {
       onDelete: "set null",
     }),
+    stationId: uuid("station_id"),
     expenseDate: date("expense_date").notNull(),
     title: text("title").notNull(),
     vendor: text("vendor"),
@@ -1288,6 +1351,12 @@ export const operationalExpenses = pgTable(
       table.recurringExpenseId,
       table.recurringForDate,
     ),
+    index("operational_expenses_station_date_idx").on(table.branchId, table.stationId, table.expenseDate),
+    foreignKey({
+      name: "operational_expenses_branch_station_fk",
+      columns: [table.branchId, table.stationId],
+      foreignColumns: [stations.branchId, stations.id],
+    }).onDelete("no action"),
   ],
 );
 

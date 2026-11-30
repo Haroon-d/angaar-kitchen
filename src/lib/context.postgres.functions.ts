@@ -64,6 +64,8 @@ function serializeBranch(branch: {
   phone: string | null;
   deliveryFee: string | number;
   financeCutoverAt: Date | string | null;
+  serviceChargeEnabled: boolean;
+  serviceChargeRate: string | number;
   isActive: boolean;
 }) {
   return {
@@ -77,6 +79,8 @@ function serializeBranch(branch: {
     finance_cutover_at: branch.financeCutoverAt
       ? new Date(branch.financeCutoverAt).toISOString()
       : null,
+    service_charge_enabled: branch.serviceChargeEnabled,
+    service_charge_rate: branch.serviceChargeRate,
     is_active: branch.isActive,
   };
 }

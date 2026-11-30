@@ -27,11 +27,13 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { formatMoney } from "@/lib/format";
 import { previewCouponPostgres } from "@/lib/coupons.postgres.functions";
 import { searchCustomersForPosPostgres } from "@/lib/customers.postgres.functions";
 import { cloudinaryImageSrcSet, optimizeCloudinaryImageUrl } from "@/lib/image-delivery";
+import { isPostgresAuthEnabled } from "@/lib/auth-backend";
 
 export const Route = createFileRoute("/_authenticated/pos")({
   validateSearch: z.object({ editOrderId: z.string().optional() }),
@@ -54,7 +56,7 @@ type MenuItemRow = {
   name: string;
   base_price: number | string;
   is_available: boolean;
-  category_id: string;
+  category_id: string | null;
   image_url: string | null;
 };
 
@@ -87,6 +89,8 @@ type EditableOrder = {
   table_label: string | null;
   notes: string | null;
   discount_total: number | string | null;
+  service_charge_total?: number | string | null;
+  service_charge_rate_snapshot?: number | string | null;
 };
 
 type OpenDineInOrder = {
@@ -229,6 +233,7 @@ function POSPage() {
   const [assignedTo, setAssignedTo] = useState("");
   const [tableLabel, setTableLabel] = useState("");
   const [discount, setDiscount] = useState("0");
+  const [serviceChargeApplied, setServiceChargeApplied] = useState(false);
   const [couponCode, setCouponCode] = useState("");
   const [couponDiscount, setCouponDiscount] = useState(0);
   const [couponDiscountType, setCouponDiscountType] = useState<"amount" | "percent" | "free_delivery" | null>(null);
@@ -329,7 +334,7 @@ function POSPage() {
       const orderRequest = supabase
         .from("orders")
         .select(
-          "id, order_no, dining_type, customer_name, customer_phone, table_label, notes, discount_total",
+          "id, order_no, dining_type, customer_name, customer_phone, table_label, notes, discount_total, service_charge_total, service_charge_rate_snapshot",
         )
         .eq("id", editOrderId!)
         .single();
@@ -396,6 +401,7 @@ function POSPage() {
     setAssignedTo(parsedNotes.assignedTo || "");
     setTableLabel(order.table_label ?? "");
     setDiscount(String(Number(order.discount_total ?? 0)));
+    setServiceChargeApplied(Number(order.service_charge_total ?? 0) > 0);
     setCouponCode("");
     setCouponDiscount(0);
     setCouponDiscountType(null);
@@ -461,6 +467,7 @@ function POSPage() {
     setTableLabel("");
     setDiningType(null);
     setDiscount("0");
+    setServiceChargeApplied(false);
     setCouponCode("");
     setCouponDiscount(0);
     setCouponDiscountType(null);
@@ -476,19 +483,48 @@ function POSPage() {
   const subtotal = cart.reduce((s, x) => s + x.unit_price * x.qty, 0);
   const discountNum = Math.max(0, Math.min(subtotal, Number(discount) || 0));
   const deliveryFee = currentDiningType === "delivery" ? Number(branch?.delivery_fee ?? 0) : 0;
+  const serviceChargeBranch = branch as typeof branch & {
+    service_charge_enabled?: boolean;
+    service_charge_rate?: number | string | null;
+  };
+  const serviceChargeEligible =
+    currentDiningType === "dine_in" &&
+    !!serviceChargeBranch?.service_charge_enabled &&
+    Number(serviceChargeBranch.service_charge_rate ?? 0) > 0;
+  const serviceChargeRate = serviceChargeEligible
+    ? Number(serviceChargeBranch.service_charge_rate ?? 0)
+    : 0;
   const couponItemDiscount = couponDiscountType === "free_delivery" ? 0 : couponDiscount;
   const couponDeliveryDiscount = couponDiscountType === "free_delivery" ? couponDiscount : 0;
   const itemDiscount = Math.max(0, Math.min(subtotal, discountNum + couponItemDiscount));
   const taxableBase = Math.max(0, subtotal - itemDiscount);
+  const serviceCharge =
+    serviceChargeEligible && serviceChargeApplied
+      ? +(taxableBase * serviceChargeRate / 100).toFixed(2)
+      : 0;
   const taxBreakdown = (taxesQ.data ?? []).map((t) => {
     const rate = Number(t.rate);
+    const taxableAmount = +taxableBase + serviceCharge;
     const amount = t.is_inclusive
-      ? +(taxableBase - taxableBase / (1 + rate / 100)).toFixed(2)
-      : +((taxableBase * rate) / 100).toFixed(2);
+      ? +(taxableAmount - taxableAmount / (1 + rate / 100)).toFixed(2)
+      : +((taxableAmount * rate) / 100).toFixed(2);
     return { tax_id: t.id, name: t.name, rate, amount, is_inclusive: t.is_inclusive };
   });
   const taxTotal = taxBreakdown.filter((t) => !t.is_inclusive).reduce((s, t) => s + t.amount, 0);
-  const grandTotal = +(taxableBase + taxTotal + deliveryFee - couponDeliveryDiscount).toFixed(2);
+  const grandTotal = +(
+    taxableBase +
+    serviceCharge +
+    taxTotal +
+    deliveryFee -
+    couponDeliveryDiscount
+  ).toFixed(2);
+
+  useEffect(() => {
+    if (isEditing) return;
+    setServiceChargeApplied(
+      currentDiningType === "dine_in" && serviceChargeEligible,
+    );
+  }, [currentDiningType, isEditing, serviceChargeEligible]);
 
   const applyCustomerMatch = useCallback(
     (customer: PosCustomerMatch, options: { silent?: boolean } = {}) => {
@@ -628,6 +664,9 @@ function POSPage() {
         _discount: discountNum,
         _coupon_code: couponCode.trim() || null,
         _items: cart.map((x) => ({ item_id: x.item_id, qty: x.qty, notes: x.notes ?? null })),
+        ...(isPostgresAuthEnabled()
+          ? { _service_charge_apply: serviceChargeEligible && serviceChargeApplied }
+          : {}),
       };
       const { data, error } = isEditing
         ? await rpc<PosOrderRpcRow[]>("update_pos_order", {
@@ -644,6 +683,13 @@ function POSPage() {
       if (!row) throw new Error("No order returned");
       const savedOrderId = row?.order_id ?? row?.updated_order_id;
       if (!savedOrderId) throw new Error("No order returned");
+      if (!isPostgresAuthEnabled()) {
+        const { error: serviceChargeError } = await rpc("set_order_service_charge", {
+          _order_id: savedOrderId,
+          _apply: serviceChargeEligible && serviceChargeApplied,
+        });
+        if (serviceChargeError) throw serviceChargeError;
+      }
       toast.success(
         isEditing
           ? `Order ${row.order_no} updated`
@@ -1132,6 +1178,23 @@ function POSPage() {
             </div>
             {couponDiscount > 0 && (
               <Row label="Coupon" value={`-${formatMoney(couponDiscount, symbol)}`} muted />
+            )}
+            {serviceChargeEligible && (
+              <div className="flex items-center justify-between">
+                <div>
+                  <Label className="text-sm">Service charge</Label>
+                  <div className="text-xs text-muted-foreground">{serviceChargeRate}%</div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Switch
+                    checked={serviceChargeApplied}
+                    onCheckedChange={setServiceChargeApplied}
+                  />
+                  <span className="font-mono text-xs">
+                    {formatMoney(serviceCharge, symbol)}
+                  </span>
+                </div>
+              </div>
             )}
             {deliveryFee > 0 && (
               <Row label="Delivery fee" value={formatMoney(deliveryFee, symbol)} muted />

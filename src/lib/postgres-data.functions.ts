@@ -3,7 +3,11 @@ import { z } from "zod";
 import type { PoolClient } from "pg";
 import { pgPool } from "@/db/client.server";
 import { requirePostgresAuth } from "@/integrations/postgres/auth-middleware";
-import { AuthorizationError, getUserRoles } from "@/services/authorization.service.server";
+import {
+  AuthorizationError,
+  getBranchRoles,
+  getUserRoles,
+} from "@/services/authorization.service.server";
 import { recalculateCustomerStats } from "@/services/customer-stats.service.server";
 import { recordCouponRedemption, validateCoupon } from "@/services/coupon.service.server";
 import { hasAnyPermission, type AppPermission } from "@/lib/rbac";
@@ -265,6 +269,7 @@ const RPC_POLICIES: Record<string, readonly AppPermission[]> = {
   get_menu_item_stock_status: ["pos:use", "inventory:view", "menu:manage"],
   create_pos_order: ["pos:use"],
   update_pos_order: ["pos:use"],
+  set_order_service_charge: ["pos:use", "orders:manage"],
   cancel_order: ["orders:manage"],
   reopen_order: ["orders:manage"],
   delete_order_admin: ["orders:admin"],
@@ -352,6 +357,7 @@ export const postgresInsert = createServerFn({ method: "POST" })
   .inputValidator((input) => InsertSchema.parse(input))
   .handler(async ({ data, context }) => {
     const auth = requireAuthContext(context);
+    assertDedicatedOrderMutation(data.table);
     assertWritableTable(data.table);
     await assertTableAccess(auth.userId, data.table, "write");
     return runInsert(data);
@@ -362,6 +368,7 @@ export const postgresUpdate = createServerFn({ method: "POST" })
   .inputValidator((input) => UpdateSchema.parse(input))
   .handler(async ({ data, context }) => {
     const auth = requireAuthContext(context);
+    assertDedicatedOrderMutation(data.table);
     assertWritableTable(data.table);
     await assertTableAccess(auth.userId, data.table, "write");
     return runUpdate(data);
@@ -372,6 +379,7 @@ export const postgresDelete = createServerFn({ method: "POST" })
   .inputValidator((input) => DeleteSchema.parse(input))
   .handler(async ({ data, context }) => {
     const auth = requireAuthContext(context);
+    assertDedicatedOrderMutation(data.table);
     assertWritableTable(data.table);
     await assertTableAccess(auth.userId, data.table, "delete");
     return runDelete(data);
@@ -382,6 +390,7 @@ export const postgresUpsert = createServerFn({ method: "POST" })
   .inputValidator((input) => UpsertSchema.parse(input))
   .handler(async ({ data, context }) => {
     const auth = requireAuthContext(context);
+    assertDedicatedOrderMutation(data.table);
     assertWritableTable(data.table);
     await assertTableAccess(auth.userId, data.table, "write");
     return runUpsert(data);
@@ -1206,6 +1215,16 @@ async function runUpsertRows(
   return { data: input.returning ? result.rows : null };
 }
 
+function assertDedicatedOrderMutation(table: string) {
+  if (
+    ["orders", "payments", "order_items", "order_item_addons", "order_taxes"].includes(table)
+  ) {
+    throw new AuthorizationError(
+      "Order, payment, and order-item changes must use their dedicated server actions.",
+    );
+  }
+}
+
 async function selectRowsForUpdate(
   client: PoolClient,
   table: string,
@@ -1465,12 +1484,14 @@ async function runRpc(fn: string, args: Record<string, unknown>, actorId: string
       return createPosOrder(args, actorId);
     case "update_pos_order":
       return updatePosOrder(args, actorId);
+    case "set_order_service_charge":
+      return setOrderServiceCharge(args, actorId);
     case "cancel_order":
       return updateOrderStatus(args, actorId, "cancelled");
     case "reopen_order":
       return updateOrderStatus(args, actorId, "served");
     case "delete_order_admin":
-      return deleteOrderAdmin(args);
+      return deleteOrderAdmin(args, actorId);
     case "adjust_order_discount":
       return adjustOrderDiscount(args, actorId);
     case "void_order":
@@ -1501,6 +1522,106 @@ async function runRpc(fn: string, args: Record<string, unknown>, actorId: string
       return setFinanceCutover(args, actorId);
     default:
       throw new Error(`PostgreSQL RPC is not wired yet: ${fn}`);
+  }
+}
+
+async function setOrderServiceCharge(
+  args: Record<string, unknown>,
+  actorId: string,
+) {
+  const orderId = String(args._order_id ?? "");
+  const apply = Boolean(args._apply);
+  if (!orderId) throw new Error("Invalid service-charge request.");
+
+  const client = await pgPool.connect();
+  try {
+    await client.query("begin");
+    const orderResult = await client.query(
+      `select o.*, b.restaurant_id, b.service_charge_enabled, b.service_charge_rate
+         from orders o join branches b on b.id = o.branch_id
+        where o.id = $1 for update of o`,
+      [orderId],
+    );
+    const order = orderResult.rows[0];
+    if (!order) throw new Error("Order was not found.");
+    await assertBranchPermissions(actorId, String(order.branch_id), [
+      "pos:use",
+      "orders:manage",
+    ]);
+    if (order.status === "completed" || order.completed_at != null) {
+      throw new Error("Completed orders cannot have their financial totals adjusted.");
+    }
+    if (Number(order.amount_paid ?? 0) > 0) {
+      throw new Error("Paid or partially paid orders cannot be changed.");
+    }
+
+    const discountedSubtotal = Math.max(
+      0,
+      roundMoney(Number(order.subtotal ?? 0) - Number(order.discount_total ?? 0)),
+    );
+    const enabled = Boolean(order.service_charge_enabled);
+    const rate = enabled && apply && order.dining_type === "dine_in"
+      ? Number(order.service_charge_rate ?? 0)
+      : 0;
+    const serviceCharge = roundMoney(discountedSubtotal * rate / 100);
+    const taxableAmount = roundMoney(discountedSubtotal + serviceCharge);
+
+    const taxes = await client.query(
+      `select * from taxes where restaurant_id = $1 and is_active = true and apply_by_default = true`,
+      [order.restaurant_id],
+    );
+    const taxRows = taxes.rows.map((tax) => {
+      const taxRate = Number(tax.rate);
+      const amount = tax.is_inclusive
+        ? roundMoney(taxableAmount - taxableAmount / (1 + taxRate / 100))
+        : roundMoney(taxableAmount * taxRate / 100);
+      return { ...tax, rate: taxRate, amount };
+    });
+    const taxTotal = taxRows
+      .filter((tax) => !tax.is_inclusive)
+      .reduce((sum, tax) => sum + tax.amount, 0);
+    const grandTotal = roundMoney(
+      Number(order.grand_total ?? 0)
+      - Number(order.service_charge_total ?? 0)
+      - Number(order.tax_total ?? 0)
+      + serviceCharge
+      + taxTotal,
+    );
+
+    await client.query("delete from order_taxes where order_id = $1", [orderId]);
+    for (const tax of taxRows) {
+      await client.query(
+        `insert into order_taxes (order_id, tax_id, name_snapshot, rate_snapshot, amount)
+         values ($1, $2, $3, $4, $5)`,
+        [
+          orderId,
+          tax.id,
+          tax.name,
+          tax.rate.toFixed(2),
+          moneyString(tax.amount),
+        ],
+      );
+    }
+    await client.query(
+      `update orders
+       set service_charge_total = $2, service_charge_rate_snapshot = $3,
+           tax_total = $4, grand_total = $5, updated_at = now()
+       where id = $1`,
+      [
+        orderId,
+        moneyString(serviceCharge),
+        moneyString(rate),
+        moneyString(taxTotal),
+        moneyString(grandTotal),
+      ],
+    );
+    await client.query("commit");
+    return [{ order_id: orderId, service_charge: serviceCharge, grand_total: grandTotal }];
+  } catch (error) {
+    await client.query("rollback");
+    throw error;
+  } finally {
+    client.release();
   }
 }
 
@@ -1561,20 +1682,50 @@ async function resolveFinanceAccountId(
 }
 
 async function recordPayment(args: Record<string, unknown>, actorId: string) {
-  const client = await pgPool.connect();
   const orderId = String(args._order_id ?? "");
   const method = String(args._method ?? "cash");
   const amount = Number(args._amount ?? 0);
+  const paymentAmount = roundMoney(amount);
   const reference = args._reference ? String(args._reference) : null;
-  if (!orderId || !Number.isFinite(amount) || amount <= 0) throw new Error("Invalid payment.");
+  if (!orderId || !Number.isFinite(amount) || paymentAmount <= 0) {
+    throw new Error("Invalid payment.");
+  }
 
-  await client.query("begin");
+  const client = await pgPool.connect();
+  let transactionStarted = false;
   try {
-    const orderScope = await client.query(`select branch_id from orders where id = $1 for update`, [
-      orderId,
+    await client.query("begin");
+    transactionStarted = true;
+
+    const orderScope = await client.query(
+      `select branch_id, status::text, payment_status::text, amount_paid, grand_total
+         from orders where id = $1 for update`,
+      [orderId],
+    );
+    const lockedOrder = orderScope.rows[0];
+    if (!lockedOrder) throw new Error("Order was not found.");
+    await assertBranchPermissions(actorId, String(lockedOrder.branch_id), [
+      "pos:use",
+      "orders:manage",
     ]);
-    const branchId = orderScope.rows[0]?.branch_id;
-    if (!branchId) throw new Error("Order was not found.");
+    if (
+      ["cancelled", "voided", "refunded"].includes(lockedOrder.status) ||
+      lockedOrder.payment_status === "refunded"
+    ) {
+      throw new Error("Payments cannot be recorded for a closed order.");
+    }
+    if (lockedOrder.payment_status === "paid") {
+      throw new Error("The order is already paid.");
+    }
+    const remaining = Math.max(
+      0,
+      roundMoney(Number(lockedOrder.grand_total) - Number(lockedOrder.amount_paid)),
+    );
+    if (paymentAmount > remaining) {
+      throw new Error("Payment exceeds the remaining order balance.");
+    }
+
+    const branchId = lockedOrder.branch_id;
     const financeAccountId = await resolveFinanceAccountId(
       client,
       String(branchId),
@@ -1584,7 +1735,7 @@ async function recordPayment(args: Record<string, unknown>, actorId: string) {
     await client.query(
       `insert into payments (order_id, method, kind, finance_account_id, amount, reference, received_by)
        values ($1, $2, 'payment', $3, $4, $5, $6)`,
-      [orderId, method, financeAccountId, amount.toFixed(2), reference, actorId],
+      [orderId, method, financeAccountId, paymentAmount.toFixed(2), reference, actorId],
     );
     const result = await client.query(
       `update orders
@@ -1597,7 +1748,7 @@ async function recordPayment(args: Record<string, unknown>, actorId: string) {
            updated_at = now()
        where id = $1
        returning id, customer_id, order_no, status, payment_status, grand_total`,
-      [orderId, amount.toFixed(2)],
+      [orderId, paymentAmount.toFixed(2)],
     );
     if (!result.rowCount) throw new Error("Order was not found.");
     await recalculateCustomerStatsForOrder(client, orderId);
@@ -1611,9 +1762,12 @@ async function recordPayment(args: Record<string, unknown>, actorId: string) {
       });
     }
     await client.query("commit");
+    transactionStarted = false;
     return { data: null };
   } catch (error) {
-    await client.query("rollback");
+    if (transactionStarted) {
+      await client.query("rollback");
+    }
     throw error;
   } finally {
     client.release();
@@ -2468,6 +2622,7 @@ async function createPosOrder(args: Record<string, unknown>, actorId: string) {
     await client.query("begin");
     const branchId = String(args._branch ?? "");
     const branch = await getBranchForOrder(client, branchId);
+    await assertBranchPermissions(actorId, branch.id, ["pos:use"]);
     const order = await writePosOrder(client, {
       branch,
       actorId,
@@ -2481,6 +2636,9 @@ async function createPosOrder(args: Record<string, unknown>, actorId: string) {
       couponCode: nullableText(args._coupon_code),
       items: normalizeOrderItems(args._items),
       idempotencyKey: nullableText(args._idempotency_key),
+      serviceChargeApply:
+        Boolean(args._service_charge_apply) &&
+        String(args._dining_type ?? "dine_in") === "dine_in",
     });
     await client.query("commit");
     return [{ order_id: order.id, order_no: order.order_no }];
@@ -2500,6 +2658,13 @@ async function updatePosOrder(args: Record<string, unknown>, actorId: string) {
     const existing = await client.query("select * from orders where id = $1 for update", [orderId]);
     const previousOrder = existing.rows[0];
     if (!previousOrder) throw new Error("Order was not found.");
+    await assertBranchPermissions(actorId, String(previousOrder.branch_id), ["pos:use"]);
+    if (
+      ["completed", "cancelled", "voided", "refunded"].includes(previousOrder.status) ||
+      previousOrder.completed_at != null
+    ) {
+      throw new Error("Completed or closed orders cannot be edited.");
+    }
     if (Number(previousOrder.amount_paid ?? 0) > 0)
       throw new Error("Paid orders cannot be edited.");
     await assertInventoryPeriodOpen(client, previousOrder.branch_id, previousOrder.created_at);
@@ -2529,6 +2694,9 @@ async function updatePosOrder(args: Record<string, unknown>, actorId: string) {
       couponCode: nullableText(args._coupon_code),
       items: normalizeOrderItems(args._items),
       idempotencyKey: previousOrder.idempotency_key,
+      serviceChargeApply:
+        Boolean(args._service_charge_apply) &&
+        String(args._dining_type ?? previousOrder.dining_type) === "dine_in",
     });
     if (previousCustomerId) await recalculateCustomerStats(previousCustomerId, client);
     if (order.customer_id) await recalculateCustomerStats(String(order.customer_id), client);
@@ -2552,6 +2720,8 @@ async function writePosOrder(
       code: string;
       restaurant_id: string;
       delivery_fee: number | string | null;
+      service_charge_enabled?: boolean;
+      service_charge_rate?: number | string | null;
     };
     actorId: string;
     diningType: string;
@@ -2564,6 +2734,7 @@ async function writePosOrder(
     couponCode: string | null;
     items: Array<{ item_id: string; qty: number; notes: string | null }>;
     idempotencyKey: string | null;
+    serviceChargeApply: boolean;
   },
 ) {
   if (!input.items.length) throw new Error("Cart is empty.");
@@ -2610,13 +2781,19 @@ async function writePosOrder(
     coupon?.discountType === "free_delivery" ? 0 : (coupon?.discountAmount ?? 0);
   const deliveryDiscount =
     coupon?.discountType === "free_delivery" ? (coupon?.discountAmount ?? 0) : 0;
-  const discount = roundMoney(
-    Math.max(0, Math.min(subtotal, manualDiscount + couponItemDiscount)) + deliveryDiscount,
+  const itemDiscount = roundMoney(
+    Math.max(0, Math.min(subtotal, manualDiscount + couponItemDiscount)),
   );
-  const taxableBase = Math.max(
-    0,
-    subtotal - Math.max(0, Math.min(subtotal, manualDiscount + couponItemDiscount)),
-  );
+  const discount = itemDiscount;
+  const taxableBase = Math.max(0, roundMoney(subtotal - itemDiscount));
+  const serviceChargeRate =
+    input.serviceChargeApply &&
+    input.branch.service_charge_enabled &&
+    Number(input.branch.service_charge_rate ?? 0) > 0
+      ? Number(input.branch.service_charge_rate ?? 0)
+      : 0;
+  const serviceCharge = roundMoney(taxableBase * serviceChargeRate / 100);
+  const taxableAmount = roundMoney(taxableBase + serviceCharge);
   const taxes = await client.query(
     `select * from taxes where restaurant_id = $1 and is_active = true and apply_by_default = true`,
     [input.branch.restaurant_id],
@@ -2624,20 +2801,21 @@ async function writePosOrder(
   const taxRows = taxes.rows.map((tax) => {
     const rate = Number(tax.rate);
     const amount = tax.is_inclusive
-      ? roundMoney(taxableBase - taxableBase / (1 + rate / 100))
-      : roundMoney((taxableBase * rate) / 100);
+      ? roundMoney(taxableAmount - taxableAmount / (1 + rate / 100))
+      : roundMoney((taxableAmount * rate) / 100);
     return { ...tax, rate, amount };
   });
   const taxTotal = taxRows
     .filter((tax) => !tax.is_inclusive)
     .reduce((sum, tax) => sum + tax.amount, 0);
-  const grandTotal = roundMoney(taxableBase + taxTotal + deliveryFee - deliveryDiscount);
+  const grandTotal = roundMoney(taxableAmount + taxTotal + deliveryFee - deliveryDiscount);
   const orderResult = input.orderId
     ? await client.query(
         `update orders
          set dining_type = $2::dining_type, status = 'placed', customer_name = $3, customer_phone = $4,
-             table_label = $5, notes = $6, subtotal = $7, discount_total = $8, tax_total = $9, delivery_fee = $10, grand_total = $11,
-             customer_id = $12, coupon_id = $13, amount_paid = 0, payment_status = 'pending', updated_at = now()
+             table_label = $5, notes = $6, subtotal = $7, discount_total = $8, tax_total = $9, delivery_fee = $10,
+             service_charge_total = $11, service_charge_rate_snapshot = $12, grand_total = $13,
+             customer_id = $14, coupon_id = $15, amount_paid = 0, payment_status = 'pending', updated_at = now()
          where id = $1 returning *`,
         [
           input.orderId,
@@ -2650,6 +2828,8 @@ async function writePosOrder(
           moneyString(discount),
           moneyString(taxTotal),
           moneyString(deliveryFee),
+          moneyString(serviceCharge),
+          moneyString(serviceChargeRate),
           moneyString(grandTotal),
           customer?.id ?? null,
           coupon?.id ?? null,
@@ -2658,8 +2838,10 @@ async function writePosOrder(
     : await client.query(
         `insert into orders
          (branch_id, order_no, dining_type, status, payment_status, customer_id, customer_name, customer_phone, table_label, notes,
-          subtotal, discount_total, tax_total, delivery_fee, grand_total, amount_paid, coupon_id, idempotency_key, created_by)
-         values ($1, $2, $3::dining_type, 'placed', 'pending', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 0, $14, $15, $16)
+          subtotal, discount_total, tax_total, delivery_fee, service_charge_total, service_charge_rate_snapshot,
+          grand_total, amount_paid, coupon_id, idempotency_key, created_by)
+         values ($1, $2, $3::dining_type, 'placed', 'pending', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+                     $14, $15, 0, $16, $17, $18)
          returning *`,
         [
           input.branch.id,
@@ -2674,6 +2856,8 @@ async function writePosOrder(
           moneyString(discount),
           moneyString(taxTotal),
           moneyString(deliveryFee),
+          moneyString(serviceCharge),
+          moneyString(serviceChargeRate),
           moneyString(grandTotal),
           coupon?.id ?? null,
           input.idempotencyKey,
@@ -2745,12 +2929,13 @@ async function deductOrderInventory(
   input: { orderId: string; branchId: string; actorId: string | null; orderNo: string },
 ) {
   const usage = await client.query(
-    `select ir.inventory_item_id, sum(ir.quantity::numeric * oi.qty::numeric) as quantity
+    `select oi.id as order_item_id, ir.inventory_item_id,
+            sum(ir.quantity::numeric * oi.qty::numeric) as quantity
      from order_items oi
      join inventory_recipes ir on ir.menu_item_id = oi.item_id
      where oi.order_id = $1
-     group by ir.inventory_item_id
-     order by ir.inventory_item_id`,
+     group by oi.id, ir.inventory_item_id
+     order by oi.id, ir.inventory_item_id`,
     [input.orderId],
   );
 
@@ -2783,8 +2968,8 @@ async function deductOrderInventory(
       `insert into inventory_movements
          (branch_id, inventory_item_id, movement_type, reason, quantity_delta,
           before_qty, after_qty, unit_cost, entered_quantity, entered_unit, conversion_factor,
-          related_order_id, actor_id, note)
-       values ($1, $2, 'sale', 'sale', $3, $4, $5, $6, $7, $8, 1, $9, $10, $11)
+          related_order_id, related_order_item_id, actor_id, note)
+       values ($1, $2, 'sale', 'sale', $3, $4, $5, $6, $7, $8, 1, $9, $10, $11, $12)
        returning id`,
       [
         input.branchId,
@@ -2796,6 +2981,7 @@ async function deductOrderInventory(
         -quantity,
         item.base_unit,
         input.orderId,
+        row.order_item_id,
         input.actorId,
         input.orderNo,
       ],
@@ -3069,6 +3255,9 @@ async function updateOrderStatus(args: Record<string, unknown>, actorId: string,
       [orderId],
     );
     if (!existing.rowCount) throw new Error("Order was not found.");
+    await assertBranchPermissions(actorId, String(existing.rows[0].branch_id), [
+      "orders:manage",
+    ]);
     if (status === "cancelled" && existing.rows[0].status !== "cancelled") {
       await assertInventoryPeriodOpen(
         client,
@@ -3083,7 +3272,6 @@ async function updateOrderStatus(args: Record<string, unknown>, actorId: string,
            updated_at = now(),
            completed_at = case
              when $2 = 'completed' then coalesce(completed_at, now())
-             when $2 in ('open', 'placed', 'preparing', 'ready', 'served') then null
              else completed_at
            end
        where id = $1
@@ -3120,6 +3308,15 @@ async function setOrderCustomerPending(args: Record<string, unknown>, actorId: s
   const reason = nullableText(args._reason);
   if (!orderId) throw new Error("Order is required.");
 
+  const orderScope = await pgPool.query(
+    "select branch_id from orders where id = $1",
+    [orderId],
+  );
+  if (!orderScope.rowCount) throw new Error("Order was not found.");
+  await assertBranchPermissions(actorId, String(orderScope.rows[0].branch_id), [
+    "orders:manage",
+  ]);
+
   const result = await pgPool.query(
     isPending
       ? `update orders
@@ -3149,14 +3346,71 @@ async function setOrderCustomerPending(args: Record<string, unknown>, actorId: s
   return { data: null };
 }
 
-async function deleteOrderAdmin(args: Record<string, unknown>) {
+async function deleteOrderAdmin(args: Record<string, unknown>, actorId: string) {
   const orderId = String(args._order_id ?? "");
-  if (!orderId) throw new Error("Order is required.");
-  await pgPool.query(
-    "delete from orders where id = $1 and status in ('cancelled', 'voided', 'refunded')",
-    [orderId],
-  );
-  return { data: null };
+  const reason = nullableText(args._reason);
+  if (!orderId || !reason) throw new Error("Order and deletion reason are required.");
+
+  const client = await pgPool.connect();
+  try {
+    await client.query("begin");
+    const orderResult = await client.query(
+      `select o.id, o.branch_id, o.status::text, o.payment_status::text,
+              o.amount_paid, o.completed_at, b.restaurant_id
+         from orders o
+         join branches b on b.id = o.branch_id
+        where o.id = $1
+        for update of o`,
+      [orderId],
+    );
+    const order = orderResult.rows[0];
+    if (!order) throw new Error("Order was not found.");
+    await assertBranchPermissions(actorId, String(order.branch_id), ["orders:admin"]);
+    if (!["cancelled", "voided", "refunded"].includes(order.status)) {
+      throw new Error("Only terminal orders can be considered for deletion.");
+    }
+
+    const history = await client.query(
+      `select
+         exists (select 1 from order_items where order_id = $1) as has_items,
+         exists (select 1 from payments where order_id = $1) as has_payments,
+         exists (select 1 from order_taxes where order_id = $1) as has_taxes,
+         exists (select 1 from coupon_redemptions where order_id = $1) as has_redemptions,
+         exists (select 1 from customer_reviews where order_id = $1) as has_reviews,
+         exists (select 1 from customer_events where order_id = $1) as has_customer_events,
+         exists (select 1 from inventory_movements where related_order_id = $1) as has_inventory,
+         exists (
+           select 1 from audit_log
+            where entity = 'order' and entity_id = $1
+         ) as has_audit`,
+      [orderId],
+    );
+    const hasHistory = Object.values(history.rows[0]).some(Boolean);
+    if (
+      hasHistory ||
+      order.completed_at != null ||
+      Number(order.amount_paid) !== 0 ||
+      order.payment_status !== "pending"
+    ) {
+      throw new Error(
+        "Orders with item, payment, inventory, or audit history cannot be permanently deleted.",
+      );
+    }
+
+    await client.query("delete from orders where id = $1", [orderId]);
+    await client.query(
+      `insert into audit_log (restaurant_id, branch_id, actor_id, entity, entity_id, action, meta)
+       values ($1, $2, $3, 'order', $4, 'deleted', jsonb_build_object('reason', $5::text))`,
+      [order.restaurant_id, order.branch_id, actorId, order.id, reason],
+    );
+    await client.query("commit");
+    return { data: null };
+  } catch (error) {
+    await client.query("rollback");
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 async function adjustOrderDiscount(args: Record<string, unknown>, actorId: string) {
@@ -3168,6 +3422,10 @@ async function adjustOrderDiscount(args: Record<string, unknown>, actorId: strin
     const existing = await client.query("select * from orders where id = $1 for update", [orderId]);
     const order = existing.rows[0];
     if (!order) throw new Error("Order was not found.");
+    await assertBranchPermissions(actorId, String(order.branch_id), ["orders:adjust"]);
+    if (order.status === "completed" || order.completed_at != null) {
+      throw new Error("Completed orders cannot have their financial totals adjusted.");
+    }
     const subtotal = Number(order.subtotal);
     const nextDiscount = Math.max(0, Math.min(subtotal, discount));
     const taxes = await client.query("select * from order_taxes where order_id = $1", [orderId]);
@@ -3205,6 +3463,7 @@ async function voidOrder(args: Record<string, unknown>, actorId: string) {
     const existing = await client.query("select * from orders where id = $1 for update", [orderId]);
     const order = existing.rows[0];
     if (!order) throw new Error("Order was not found.");
+    await assertBranchPermissions(actorId, String(order.branch_id), ["orders:adjust"]);
     await assertInventoryPeriodOpen(client, order.branch_id, order.created_at);
     const financeAccountId = await resolveFinanceAccountId(
       client,
@@ -3255,6 +3514,7 @@ async function refundOrder(args: Record<string, unknown>, actorId: string) {
     const existing = await client.query("select * from orders where id = $1 for update", [orderId]);
     const order = existing.rows[0];
     if (!order) throw new Error("Order was not found.");
+    await assertBranchPermissions(actorId, String(order.branch_id), ["orders:adjust"]);
     if (amount > Number(order.amount_paid)) throw new Error("Refund exceeds paid amount.");
     const financeAccountId = await resolveFinanceAccountId(
       client,
@@ -3295,7 +3555,9 @@ async function refundOrder(args: Record<string, unknown>, actorId: string) {
 
 async function getBranchForOrder(client: PoolClient, branchId: string) {
   const result = await client.query(
-    "select id, code, restaurant_id, delivery_fee from branches where id = $1",
+    `select id, code, restaurant_id, delivery_fee,
+            service_charge_enabled, service_charge_rate
+       from branches where id = $1`,
     [branchId],
   );
   const branch = result.rows[0];
@@ -3535,6 +3797,17 @@ async function assertRpcAccess(userId: string, fn: string) {
 async function assertUserPermissions(userId: string, permissions: readonly AppPermission[]) {
   const roles = await getUserRoles(userId);
   if (!hasAnyPermission(roles, permissions)) {
+    throw new AuthorizationError();
+  }
+}
+
+async function assertBranchPermissions(
+  userId: string,
+  branchId: string,
+  permissions: readonly AppPermission[],
+) {
+  const access = await getBranchRoles(userId, branchId);
+  if (!access || !hasAnyPermission(access.roles, permissions)) {
     throw new AuthorizationError();
   }
 }

@@ -130,7 +130,10 @@ function OrderTicketPage() {
   const data: ReceiptData | null = useMemo(() => {
     if (!q.data || !restaurant) return null;
     const { order, items, taxes, payments, cashier } = q.data;
-    const orderWithDelivery = order as OrderRow & { delivery_fee?: number | string | null };
+    const orderWithService = order as OrderRow & {
+      delivery_fee?: number | string | null;
+      service_charge_total?: number | string | null;
+    };
     const parsedNotes = parseOrderNotes(order.notes);
     return {
       brandName: restaurant.name,
@@ -160,7 +163,8 @@ function OrderTicketPage() {
       })),
       subtotal: Number(order.subtotal),
       discount: Number(order.discount_total),
-      deliveryFee: Number(orderWithDelivery.delivery_fee ?? 0),
+      deliveryFee: Number(orderWithService.delivery_fee ?? 0),
+      serviceCharge: Number(orderWithService.service_charge_total ?? 0),
       taxes: taxes.map((t) => ({
         name: t.name_snapshot,
         rate: Number(t.rate_snapshot),
@@ -203,11 +207,19 @@ function OrderTicketPage() {
     orderStatus !== "completed" &&
     paymentStatus === "pending" &&
     Number(order.amount_paid) <= 0;
-  const canEdit = canCancel && !q.data!.payments.length;
+  const canEdit = canCancel && !q.data!.payments.length && !order.completed_at;
   const canVoid = manager && !cancelled;
   const canRefund = manager && !cancelled && Number(order.amount_paid) > 0;
   const canReopen = manager && orderStatus === "completed";
-  const canDelete = admin && cancelled;
+  const canDelete =
+    admin &&
+    cancelled &&
+    !order.completed_at &&
+    Number(order.amount_paid) <= 0 &&
+    paymentStatus === "pending" &&
+    !q.data!.items.length &&
+    !q.data!.payments.length &&
+    !q.data!.taxes.length;
   const canUpdateFulfillment =
     manager && !cancelled && paymentStatus !== "refunded" && orderStatus !== "completed";
   const isCustomerPending = !!orderFinance.is_customer_pending;
@@ -540,7 +552,7 @@ function OrderTicketPage() {
               {canDelete && (
                 <OrderReasonActionDialog
                   title={`Permanently delete ${data.orderNo}`}
-                  description="Owner/admin only. This removes the terminal order and cascades its line items and payments after ensuring inventory has no remaining net impact."
+                  description="Only empty terminal orders with no payment, item, inventory, or audit history can be permanently deleted. Historical orders are retained."
                   buttonLabel="Delete Order"
                   confirmLabel="Delete permanently"
                   icon={<Trash2 className="mr-2 h-4 w-4" />}

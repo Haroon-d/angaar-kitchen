@@ -24,13 +24,14 @@ const CategoryUpdateSchema = CategorySchema.omit({ branchId: true }).partial().e
 
 const ItemSchema = z.object({
   branchId: z.string().uuid(),
-  categoryId: z.string().uuid(),
+  categoryId: z.string().uuid().nullable(),
   name: z.string().min(1).max(80),
   description: z.string().max(500).optional().nullable(),
   imageUrl: z.string().url().optional().nullable(),
   basePrice: z.number().min(0),
   isAvailable: z.boolean(),
   isVeg: z.boolean().optional().nullable(),
+  station: z.enum(["bbq", "bread", "kitchen"]).nullable().default(null),
   prepTimeMin: z.number().int().min(0).max(240),
 });
 
@@ -106,6 +107,7 @@ export const createMenuItemPostgres = createServerFn({ method: "POST" })
       basePrice: data.basePrice,
       isAvailable: data.isAvailable,
       isVeg: data.isVeg,
+      station: data.station,
       prepTimeMin: data.prepTimeMin,
     });
     return serializeItem(item);
@@ -124,6 +126,7 @@ export const updateMenuItemPostgres = createServerFn({ method: "POST" })
       basePrice: data.basePrice,
       isAvailable: data.isAvailable,
       isVeg: data.isVeg,
+      station: data.station,
       prepTimeMin: data.prepTimeMin,
     });
     return serializeItem(item);
@@ -167,7 +170,7 @@ function serializeCategory(category: {
 
 function serializeItem(item: {
   id: string;
-  categoryId: string;
+  categoryId: string | null;
   branchId: string;
   name: string;
   description: string | null;
@@ -175,6 +178,7 @@ function serializeItem(item: {
   imageUrl: string | null;
   isAvailable: boolean;
   isVeg: boolean | null;
+  station: string | null;
   prepTimeMin: number | null;
   sortOrder: number;
 }) {
@@ -188,6 +192,7 @@ function serializeItem(item: {
     image_url: item.imageUrl,
     is_available: item.isAvailable,
     is_veg: item.isVeg,
+    station: item.station,
     prep_time_min: item.prepTimeMin,
     sort_order: item.sortOrder,
   };

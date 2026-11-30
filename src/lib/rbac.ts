@@ -23,6 +23,7 @@ export const APP_PERMISSIONS = [
   "staff:manage",
   "settings:manage",
   "branches:manage",
+  "station-sales:view",
 ] as const;
 
 export type AppPermission = (typeof APP_PERMISSIONS)[number];
@@ -48,6 +49,7 @@ export const ROLE_PERMISSIONS: Record<AppRole, readonly AppPermission[]> = {
     "inventory:manage",
     "expenses:view",
     "expenses:manage",
+    "station-sales:view",
   ],
   cashier: ["pos:use", "orders:view", "orders:manage", "receipts:view", "customers:view"],
   waiter: ["pos:use", "orders:view", "receipts:view", "customers:view"],
@@ -70,6 +72,7 @@ export const ROUTE_PERMISSIONS: Array<{
   permissions: readonly AppPermission[];
 }> = [
   { path: "/dashboard", permissions: ["dashboard:view"] },
+  { path: "/station-sales", permissions: ["station-sales:view"] },
   { path: "/pos", permissions: ["pos:use"] },
   { path: "/orders", permissions: ["orders:view"] },
   { path: "/receipt", permissions: ["receipts:view"] },

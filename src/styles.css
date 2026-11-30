@@ -218,3 +218,96 @@
     display: none !important;
   }
 }
+
+/* Dashboard reference layout: a warm, high-contrast finance workspace. The
+   palette is scoped so the rest of the authenticated app keeps its dark theme. */
+.ak-dashboard {
+  --background: oklch(0.975 0.012 78);
+  --foreground: oklch(0.19 0.018 255);
+  --card: oklch(0.995 0.004 78);
+  --card-foreground: oklch(0.19 0.018 255);
+  --popover: oklch(0.995 0.004 78);
+  --popover-foreground: oklch(0.19 0.018 255);
+  --primary: oklch(0.39 0.17 19);
+  --primary-foreground: oklch(0.99 0.004 78);
+  --secondary: oklch(0.94 0.025 72);
+  --secondary-foreground: oklch(0.25 0.03 48);
+  --muted: oklch(0.95 0.012 78);
+  --muted-foreground: oklch(0.48 0.018 255);
+  --accent: oklch(0.9 0.06 72);
+  --accent-foreground: oklch(0.24 0.03 48);
+  --success: oklch(0.53 0.13 153);
+  --success-foreground: oklch(0.99 0.004 78);
+  --warning: oklch(0.72 0.15 72);
+  --warning-foreground: oklch(0.2 0.02 48);
+  --border: oklch(0.89 0.015 72);
+  --input: oklch(0.89 0.015 72);
+  --ring: oklch(0.53 0.12 25);
+  background: oklch(0.975 0.012 78);
+  color: var(--foreground);
+}
+
+.ak-dashboard .rounded-lg.border {
+  border-radius: 0.8rem;
+  box-shadow: 0 2px 10px -7px oklch(0.3 0.025 45 / 0.28);
+}
+
+.ak-dashboard .dashboard-cost-selector {
+  background: oklch(0.99 0.006 78 / 0.94);
+}
+
+.ak-dashboard .dashboard-cost-selector {
+  border-color: oklch(0.82 0.07 68 / 0.55);
+  background: oklch(0.95 0.035 72 / 0.55);
+}
+
+.ak-dashboard-kpis > :first-child.dashboard-stat,
+.ak-dashboard-kpis > :first-child > .dashboard-stat {
+  border-color: oklch(0.39 0.17 19);
+  background: linear-gradient(135deg, oklch(0.42 0.17 19), oklch(0.34 0.15 18));
+  color: white;
+  box-shadow: 0 8px 18px -14px oklch(0.3 0.16 19 / 0.75);
+}
+
+.ak-dashboard-kpis > :first-child.dashboard-stat .text-muted-foreground,
+.ak-dashboard-kpis > :first-child > .dashboard-stat .text-muted-foreground {
+  color: oklch(0.94 0.025 78 / 0.8);
+}
+
+.ak-dashboard-kpis > :first-child.dashboard-stat .bg-secondary,
+.ak-dashboard-kpis > :first-child > .dashboard-stat .bg-secondary {
+  background: oklch(0.99 0.01 78 / 0.15);
+  color: white;
+}
+
+.ak-dashboard-kpis > :first-child.dashboard-stat:hover,
+.ak-dashboard-kpis > :first-child > .dashboard-stat:hover {
+  border-color: oklch(0.55 0.16 20);
+  filter: brightness(1.04);
+}
+
+.ak-dashboard .dashboard-stat {
+  min-height: 72px;
+  transition: border-color 150ms ease, filter 150ms ease, transform 150ms ease;
+}
+
+.ak-dashboard a:has(> .dashboard-stat):hover .dashboard-stat {
+  transform: translateY(-1px);
+}
+
+.ak-dashboard .recharts-cartesian-grid line {
+  stroke: oklch(0.87 0.012 75);
+}
+
+.ak-dashboard .recharts-text {
+  fill: oklch(0.4 0.018 255);
+}
+
+@media (max-width: 640px) {
+  .ak-dashboard {
+    padding: 0.9rem;
+  }
+  .ak-dashboard .dashboard-stat {
+    min-height: 78px;
+  }
+}

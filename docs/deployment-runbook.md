@@ -15,6 +15,38 @@ Production cutover is allowed only when all of these are true:
 - A preview/staging deployment has been tested end to end.
 - The previous live deployment is still available for immediate rollback.
 
+## Current Release Blockers (2026-11-30)
+
+- A read-only check verified the local PostgreSQL database identity as
+  `angaar_kitchen`. Its migration history contains only `0000`–`0005`, while the repository
+  journal now contains migrations through `0024`.
+- Legacy station columns and triggers exist, but the live database does not have the dynamic
+  `stations` table, category assignments, or dynamic order-item snapshots. The station dashboard
+  is therefore not ready to run against that database.
+- Several older migration objects already exist without matching history records, while inventory
+  measurement and cost-layer backfills are incomplete. In particular, do not replay migration
+  `0011` until its stock and FIFO effects have been reconciled.
+- A current database backup and isolated restores have been verified. Migrations `0006`–`0019`
+  and `0021`–`0024` applied successfully in separate transactions on disposable restores;
+  `0020` was not replayed because its legacy objects were already present in the restored schema.
+  Migration-history rows were not edited. Rollback behavior has not been tested, and this does not
+  approve production application or resolve the live migration-history drift.
+- Do not run `db:migrate`, `db:push`, direct migration SQL, or deploy this dirty worktree to the
+  restaurant database. Production release remains blocked until migration history, data
+  transformations, and rollback steps are reviewed and tested on the isolated restore.
+- Historical station/category attribution must not be inferred from current menu configuration.
+- Migration `0020` no longer copies current menu station values onto existing order lines during a
+  fresh migration run. Migration `0023` removes the legacy menu-update trigger from databases where
+  it already exists. Migrations `0023` and `0024` are applied to disposable staging/audit databases;
+  neither has been applied to the live database.
+- The current disposable staging copy contains 104 menu items, 13 categories, 146 orders, 405 order
+  lines, and 110 expenses. It has no stations, station/category assignments, or station-linked
+  expenses. All 405 order lines lack saved category and station snapshots. The 104 current menu
+  items have no legacy station tags, so historical attribution must remain unavailable until an
+  accounting policy is approved; future attribution starts after stations/categories are configured.
+- The local preview at `http://127.0.0.1:8080` uses the disposable staging database, not the live
+  database. Changes made there do not update restaurant production data.
+
 ## Required Production Environment
 
 Set these in the deployment host before the PostgreSQL build goes live:
@@ -74,7 +106,9 @@ Do not push or deploy until the commit contents are reviewed.
 ## Production Database Cutover
 
 1. Create production PostgreSQL database.
-2. Apply Drizzle migrations to production.
+2. Apply Drizzle migrations only after the current release blockers above are cleared and the
+   exact migration sequence has been tested on a fresh isolated restore. The existing
+   `angaar_kitchen` database is not a clean migration target.
 
 ```powershell
 npm.cmd run db:migrate

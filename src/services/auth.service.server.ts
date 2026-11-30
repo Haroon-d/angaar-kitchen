@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull } from "drizzle-orm";
+import { and, DrizzleQueryError, eq, gt, isNull } from "drizzle-orm";
 import { createHash, randomBytes, scrypt, timingSafeEqual, type ScryptOptions } from "node:crypto";
 import { db } from "@/db/client.server";
 import { passwordCredentials, passwordResetTokens, profiles, sessions, users } from "@/db/schema";
@@ -134,15 +134,28 @@ export async function setUserPassword(userId: string, password: string) {
 
 export async function authenticateWithPassword(emailInput: string, password: string) {
   const email = normalizeEmail(emailInput);
-  const [row] = await db
-    .select({
-      user: users,
-      passwordHash: passwordCredentials.passwordHash,
-    })
-    .from(users)
-    .innerJoin(passwordCredentials, eq(passwordCredentials.userId, users.id))
-    .where(and(eq(users.email, email), eq(users.isActive, true)))
-    .limit(1);
+  let row: { user: typeof users.$inferSelect; passwordHash: string } | undefined;
+  try {
+    [row] = await db
+      .select({
+        user: users,
+        passwordHash: passwordCredentials.passwordHash,
+      })
+      .from(users)
+      .innerJoin(passwordCredentials, eq(passwordCredentials.userId, users.id))
+      .where(and(eq(users.email, email), eq(users.isActive, true)))
+      .limit(1);
+  } catch (error) {
+    if (!(error instanceof DrizzleQueryError)) throw error;
+
+    console.error(
+      "Password sign-in database query failed:",
+      error.cause instanceof Error ? error.cause.message : "Unknown database error",
+    );
+    throw new Error(
+      "Sign-in is temporarily unavailable. Check the database connection and try again.",
+    );
+  }
 
   if (!row) return null;
   const ok = await verifyPassword(password, row.passwordHash);

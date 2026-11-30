@@ -200,8 +200,15 @@ Database migrations are version-controlled to ensure consistency across environm
 * Staff operations portal
 * PDF receipt generation
 * Sales analytics
+* Station sales by business day and selected date range
 * Role-based access control
 * Production deployment
+
+Station sales access is limited to owners, admins, and managers. Assign each menu item to BBQ,
+Bread station, or Kitchen in Menu; the report includes unassigned items for follow-up. Completed
+order lines are grouped by their saved station, so future menu changes do not alter historical
+station attribution. Reported sales are item totals before order-level discounts, taxes, and delivery
+fees.
 
 ### Planned
 

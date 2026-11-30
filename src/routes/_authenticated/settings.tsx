@@ -60,6 +60,7 @@ function SettingsPage() {
         <TabsList>
           <TabsTrigger value="profile">Profile</TabsTrigger>
           <TabsTrigger value="taxes">Taxes</TabsTrigger>
+          <TabsTrigger value="service-charge">Service charge</TabsTrigger>
           <TabsTrigger value="delivery">Delivery</TabsTrigger>
           <TabsTrigger value="hours">Hours</TabsTrigger>
           <TabsTrigger value="printer">Printer</TabsTrigger>
@@ -69,6 +70,13 @@ function SettingsPage() {
         </TabsContent>
         <TabsContent value="taxes" className="mt-6">
           <TaxesTab />
+        </TabsContent>
+        <TabsContent value="service-charge" className="mt-6">
+          {branch ? (
+            <ServiceChargeTab />
+          ) : (
+            <p className="text-muted-foreground">Select a branch.</p>
+          )}
         </TabsContent>
         <TabsContent value="delivery" className="mt-6">
           {branch ? <DeliveryTab /> : <p className="text-muted-foreground">Select a branch.</p>}
@@ -333,6 +341,94 @@ function TaxesTab() {
             </div>
           ))}
         </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function ServiceChargeTab() {
+  const { branch, refetch } = useActiveBranch();
+  const serviceBranch = branch as typeof branch & {
+    service_charge_enabled?: boolean;
+    service_charge_rate?: number | string | null;
+  };
+  const [enabled, setEnabled] = useState(false);
+  const [rate, setRate] = useState("0");
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (serviceBranch) {
+      setEnabled(Boolean(serviceBranch.service_charge_enabled));
+      setRate(String(Number(serviceBranch.service_charge_rate ?? 0)));
+    }
+  }, [serviceBranch]);
+
+  async function save() {
+    if (!branch) return;
+    const parsedRate = Number(rate);
+    if (!Number.isFinite(parsedRate) || parsedRate < 0 || parsedRate > 100) {
+      toast.error("Service charge must be between 0 and 100.");
+      return;
+    }
+
+    setLoading(true);
+    const { error } = await supabase
+      .from("branches")
+      .update({
+        service_charge_enabled: enabled,
+        service_charge_rate: parsedRate.toFixed(2),
+      })
+      .eq("id", branch.id);
+    setLoading(false);
+
+    if (error) toast.error(error.message);
+    else {
+      toast.success("Service charge settings saved");
+      refetch();
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Service charge</CardTitle>
+        <CardDescription>
+          Configure a percentage for dine-in orders. The cashier can accept or skip it when
+          punching the order.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="flex items-center gap-3">
+          <Switch checked={enabled} onCheckedChange={setEnabled} />
+          <div>
+            <Label>Active at {branch?.name}</Label>
+            <p className="text-xs text-muted-foreground">
+              When active, the POS asks whether to apply the charge to dine-in orders.
+            </p>
+          </div>
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label>Rate (%)</Label>
+            <Input
+              type="number"
+              min="0"
+              max="100"
+              step="0.01"
+              value={rate}
+              onChange={(event) => setRate(event.target.value)}
+            />
+          </div>
+          <div className="rounded-md border border-border p-3 text-sm text-muted-foreground">
+            Calculated on subtotal after discounts. The charge is added before tax and included in
+            the order total.
+          </div>
+        </div>
+        <Button onClick={save} disabled={loading || !branch}>
+          {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+          <Save className="mr-2 h-4 w-4" />
+          Save service charge
+        </Button>
       </CardContent>
     </Card>
   );

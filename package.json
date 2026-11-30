@@ -7,6 +7,7 @@
     "dev": "vite dev",
     "build": "vite build",
     "build:hostinger": "node scripts/build-hostinger.mjs",
+    "start": "node .output/server/index.mjs",
     "vercel-build": "npm run build",
     "build:dev": "vite build --mode development",
     "preview": "vite preview",
@@ -36,6 +37,7 @@
   "dependencies": {
     "@cloudflare/vite-plugin": "^1.25.5",
     "@hookform/resolvers": "^5.2.2",
+    "@lovable.dev/vite-tanstack-config": "^2.25.2",
     "@radix-ui/react-accordion": "^1.2.12",
     "@radix-ui/react-alert-dialog": "^1.1.15",
     "@radix-ui/react-aspect-ratio": "^1.1.8",
@@ -66,9 +68,8 @@
     "@tailwindcss/vite": "^4.2.1",
     "@tanstack/react-query": "^5.83.0",
     "@tanstack/react-router": "^1.168.25",
-    "@tanstack/react-start": "^1.167.50",
-    "@tanstack/router-plugin": "^1.167.28",
-    "@lovable.dev/vite-tanstack-config": "^1.5.1",
+    "@tanstack/react-start": "^1.168.60",
+    "@tanstack/router-plugin": "^1.168.42",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
@@ -80,7 +81,7 @@
     "input-otp": "^1.4.2",
     "jspdf": "^4.2.1",
     "lucide-react": "^0.575.0",
-    "nitro": "^3.0.260429-beta",
+    "nitro": "^3.0.260903-beta",
     "pg": "^8.21.0",
     "react": "^19.2.0",
     "react-day-picker": "^9.14.0",
@@ -103,7 +104,7 @@
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "^5.0.4",
-    "drizzle-kit": "^0.31.10",
+    "drizzle-kit": "^0.31.11",
     "eslint": "^9.32.0",
     "eslint-config-prettier": "^10.1.1",
     "eslint-plugin-prettier": "^5.2.6",
@@ -111,9 +112,12 @@
     "eslint-plugin-react-refresh": "^0.4.20",
     "globals": "^15.15.0",
     "prettier": "^3.7.3",
-    "supabase": "^2.98.2",
+    "supabase": "^2.119.0",
     "typescript": "^5.8.3",
     "typescript-eslint": "^8.56.1",
-    "vite": "^7.3.1"
+    "vite": "^8.3.3"
+  },
+  "overrides": {
+    "esbuild": "0.28.2"
   }
 }

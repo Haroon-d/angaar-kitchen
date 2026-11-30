@@ -128,7 +128,7 @@ type CustomerRestaurant = {
 } | null;
 type CustomerMenuItem = {
   id: string;
-  category_id: string;
+  category_id: string | null;
   name: string;
   description: string | null;
   base_price: number;
@@ -2029,7 +2029,7 @@ function curateInitialMenuItems(
 
 function diversifyMenuItemsByCategory(items: CustomerMenuItem[], categories: CustomerCategory[]) {
   const categoryOrder = new Map(categories.map((category, index) => [category.id, index]));
-  const groups = new Map<string, CustomerMenuItem[]>();
+  const groups = new Map<string | null, CustomerMenuItem[]>();
 
   for (const item of items) {
     const group = groups.get(item.category_id) ?? [];
@@ -2038,7 +2038,10 @@ function diversifyMenuItemsByCategory(items: CustomerMenuItem[], categories: Cus
   }
 
   const orderedGroups = [...groups.entries()]
-    .sort(([left], [right]) => (categoryOrder.get(left) ?? 999) - (categoryOrder.get(right) ?? 999))
+    .sort(
+      ([left], [right]) =>
+        (categoryOrder.get(left ?? "") ?? 999) - (categoryOrder.get(right ?? "") ?? 999),
+    )
     .map(([, group]) => group);
   const diversified: CustomerMenuItem[] = [];
   for (let round = 0; diversified.length < items.length; round += 1) {
