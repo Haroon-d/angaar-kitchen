@@ -46,6 +46,10 @@ Production cutover is allowed only when all of these are true:
   accounting policy is approved; future attribution starts after stations/categories are configured.
 - The local preview at `http://127.0.0.1:8080` uses the disposable staging database, not the live
   database. Changes made there do not update restaurant production data.
+- The generic PostgreSQL data endpoints check permissions against all roles for a user, while
+  branch filters are supplied by the client. Server-side branch scoping is not yet enforced for
+  every generic read/write path. Complete and review that authorization boundary before exposing
+  a multi-branch production deployment.
 
 ## Required Production Environment
 
