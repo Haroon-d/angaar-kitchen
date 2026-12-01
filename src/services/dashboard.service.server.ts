@@ -202,7 +202,7 @@ export async function getDashboardSummary(input: {
       ? sql<string>`to_char(date_trunc('week', ${shiftedOrderTime}), 'YYYY-MM-DD')`
       : trendMode === "month"
         ? sql<string>`to_char(date_trunc('month', ${shiftedOrderTime}), 'YYYY-MM')`
-        : sql<string>`to_char(${shiftedOrderTime}::date, 'YYYY-MM-DD')`;
+        : sql<string>`to_char((${shiftedOrderTime})::date, 'YYYY-MM-DD')`;
   const orderBucket = orderBucketExpression.as("bucket_key");
   const orderTrendQuery = db
     .select({
@@ -228,7 +228,7 @@ export async function getDashboardSummary(input: {
       ? sql<string>`to_char(date_trunc('week', ${shiftedPaymentTime}), 'YYYY-MM-DD')`
       : trendMode === "month"
         ? sql<string>`to_char(date_trunc('month', ${shiftedPaymentTime}), 'YYYY-MM')`
-        : sql<string>`to_char(${shiftedPaymentTime}::date, 'YYYY-MM-DD')`;
+        : sql<string>`to_char((${shiftedPaymentTime})::date, 'YYYY-MM-DD')`;
   const paymentBucket = paymentBucketExpression
     .as("bucket_key");
   const paymentTrendQuery = db

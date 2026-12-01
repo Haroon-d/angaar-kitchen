@@ -102,14 +102,11 @@ function DashboardPage() {
   const businessDayStart =
     ((branch as { business_day_start_time?: string } | null)?.business_day_start_time ?? "10:00").slice(0, 5);
   const todayValue = businessDateInputValue(businessDayStart);
-  // Start with the current year so a newly restored or newly installed workspace
-  // shows its existing recorded activity instead of an empty current day.
-  const yearStart = `${todayValue.slice(0, 4)}-01-01`;
-  const [startDate, setStartDate] = useState<string>(yearStart);
+  const [startDate, setStartDate] = useState<string>(todayValue);
   const [endDate, setEndDate] = useState<string>(todayValue);
   const [includeInventoryCost, setIncludeInventoryCost] = useState(false);
   const [includeExpenses, setIncludeExpenses] = useState(true);
-  const [datePreset, setDatePreset] = useState("year");
+  const [datePreset, setDatePreset] = useState("today");
   const trendGranularity = getTrendGranularity(datePreset, startDate, endDate);
 
   const todayQ = useQuery({
