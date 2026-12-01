@@ -244,12 +244,52 @@
   --ring: oklch(0.7 0.17 42);
   background: oklch(0.15 0.012 45);
   color: var(--foreground);
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.ak-dashboard .grid,
+.ak-dashboard .grid > *,
+.ak-dashboard .flex > * {
+  min-width: 0;
 }
 
 .ak-dashboard .rounded-lg.border {
   border-radius: 0.8rem;
   box-shadow: 0 8px 22px -16px oklch(0 0 0 / 0.85);
   border-color: oklch(0.34 0.014 45);
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.ak-dashboard .recharts-responsive-container {
+  min-width: 0 !important;
+  max-width: 100%;
+}
+
+.ak-dashboard .dashboard-chart-card {
+  --card: oklch(0.94 0.018 78);
+  --card-foreground: oklch(0.22 0.018 250);
+  --foreground: oklch(0.22 0.018 250);
+  --muted-foreground: oklch(0.46 0.02 250);
+  color: var(--card-foreground);
+  border-color: oklch(0.82 0.025 68);
+  background: linear-gradient(145deg, oklch(0.97 0.012 80), oklch(0.91 0.022 72));
+  box-shadow: 0 12px 28px -24px oklch(0 0 0 / 0.8), inset 0 1px 0 oklch(1 0 0 / 0.75);
+}
+
+.ak-dashboard .dashboard-chart-card .recharts-cartesian-grid line {
+  stroke: oklch(0.78 0.018 250);
+}
+
+.ak-dashboard .dashboard-chart-card .recharts-text {
+  fill: oklch(0.42 0.02 250);
+}
+
+.ak-dashboard .dashboard-chart-card .recharts-legend-item-text {
+  color: oklch(0.28 0.02 250) !important;
+  font-weight: 600;
 }
 
 .ak-dashboard .dashboard-cost-selector {
@@ -322,5 +362,8 @@
   }
   .ak-dashboard .dashboard-stat {
     min-height: 78px;
+  }
+  .ak-dashboard .dashboard-chart-card .recharts-legend-wrapper {
+    font-size: 11px;
   }
 }

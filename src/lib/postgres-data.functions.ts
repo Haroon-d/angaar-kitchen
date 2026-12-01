@@ -314,13 +314,16 @@ const SelectSchema = z.object({
 
 const InsertSchema = z.object({
   table: z.string(),
-  values: z.union([z.record(z.unknown()), z.array(z.record(z.unknown()))]),
+  values: z.union([
+    z.record(z.string(), z.unknown()),
+    z.array(z.record(z.string(), z.unknown())),
+  ]),
   returning: z.boolean().default(false),
 });
 
 const UpdateSchema = z.object({
   table: z.string(),
-  values: z.record(z.unknown()),
+  values: z.record(z.string(), z.unknown()),
   filters: z.array(FilterSchema).default([]),
   returning: z.boolean().default(false),
 });
@@ -332,14 +335,17 @@ const DeleteSchema = z.object({
 
 const UpsertSchema = z.object({
   table: z.string(),
-  values: z.union([z.record(z.unknown()), z.array(z.record(z.unknown()))]),
+  values: z.union([
+    z.record(z.string(), z.unknown()),
+    z.array(z.record(z.string(), z.unknown())),
+  ]),
   conflictColumns: z.array(z.string()).min(1),
   returning: z.boolean().default(false),
 });
 
 const RpcSchema = z.object({
   fn: z.string(),
-  args: z.record(z.unknown()).default({}),
+  args: z.record(z.string(), z.unknown()).default({}),
 });
 
 export const postgresSelect = createServerFn({ method: "POST" })

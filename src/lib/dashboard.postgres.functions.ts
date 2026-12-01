@@ -9,6 +9,8 @@ const DashboardSummarySchema = z.object({
   endAt: z.string().datetime(),
   startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  businessDayStartTime: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
+  datePreset: z.enum(["today", "week", "month", "year", "custom"]),
   includeUsage: z.boolean(),
 });
 
@@ -24,6 +26,8 @@ export const getDashboardSummaryPostgres = createServerFn({ method: "GET" })
       endAt: data.endAt,
       startDate: data.startDate,
       endDate: data.endDate,
+      businessDayStartTime: data.businessDayStartTime,
+      datePreset: data.datePreset,
       includeUsage: data.includeUsage,
     });
   });

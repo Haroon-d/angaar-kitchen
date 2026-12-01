@@ -6,10 +6,9 @@ import {
   useRouterState,
   useNavigate,
 } from "@tanstack/react-router";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  AlertTriangle,
   Flame,
   LayoutDashboard,
   ChefHat,
@@ -71,7 +70,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -205,26 +203,6 @@ function ShiftOpeningGate() {
     },
   });
 
-  const recentClosuresQ = useQuery({
-    queryKey: ["global-unclosed-shifts", branch?.id, businessDate],
-    enabled: !!branch && afterStart,
-    queryFn: async () => {
-      const { data, error } = await db
-        .from("finance_day_closures")
-        .select("*")
-        .eq("branch_id", branch!.id)
-        .lt("business_date", businessDate)
-        .order("business_date", { ascending: false })
-        .limit(14);
-      if (error) throw error;
-      return (data ?? []) as FinanceDayClosure[];
-    },
-  });
-
-  const unclosedShifts = useMemo(
-    () => (recentClosuresQ.data ?? []).filter((shift) => !shift.closed_at),
-    [recentClosuresQ.data],
-  );
   const todayShiftOpen = Boolean(todayClosureQ.data);
   const shouldPrompt =
     Boolean(branch) && afterStart && !todayClosureQ.isLoading && !todayShiftOpen && canOpenShift;
@@ -265,7 +243,6 @@ function ShiftOpeningGate() {
     setOpeningOnline("0");
     await Promise.all([
       todayClosureQ.refetch(),
-      recentClosuresQ.refetch(),
       qc.invalidateQueries({ queryKey: ["finance-day-closure"] }),
       qc.invalidateQueries({ queryKey: ["finance-movements"] }),
     ]);
@@ -275,29 +252,6 @@ function ShiftOpeningGate() {
 
   return (
     <>
-      {unclosedShifts.length > 0 && (
-        <div className="border-b border-amber-500/20 bg-amber-500/10 px-4 py-2 text-sm text-amber-100 sm:px-6">
-          <div className="flex flex-wrap items-center gap-2">
-            <AlertTriangle className="h-4 w-4" />
-            <span className="font-medium">
-              {unclosedShifts.length} earlier shift{unclosedShifts.length === 1 ? "" : "s"} still open.
-            </span>
-            <span className="text-amber-100/80">
-              They stay on their own dates and are not counted as today.
-            </span>
-            <div className="flex flex-wrap gap-1">
-              {unclosedShifts.slice(0, 4).map((shift) => (
-                <Badge key={shift.id} variant="outline" className="border-amber-400/40 text-amber-100">
-                  {formatBusinessDate(shift.business_date)}
-                </Badge>
-              ))}
-            </div>
-            <Button asChild size="sm" variant="outline" className="ml-auto h-8">
-              <Link to="/expenses">Close in Finance</Link>
-            </Button>
-          </div>
-        </div>
-      )}
       {!todayShiftOpen && !canOpenShift && (
         <div className="border-b border-destructive/25 bg-destructive/10 px-4 py-2 text-sm text-destructive-foreground sm:px-6">
           Today&apos;s shift is not opened yet. Ask a manager/admin to open Finance before taking
@@ -360,11 +314,6 @@ function isAfterBusinessStart(businessDayStart: string) {
   const nowMinutes = pakistanTime.getUTCHours() * 60 + pakistanTime.getUTCMinutes();
   const startMinutes = (Number.isFinite(hours) ? hours : 10) * 60 + (Number.isFinite(minutes) ? minutes : 0);
   return nowMinutes >= startMinutes;
-}
-
-function formatBusinessDate(value: string | Date) {
-  if (value instanceof Date) return pakistanDateInputValue(value);
-  return value;
 }
 
 const NAV: Array<{
@@ -493,20 +442,10 @@ function UserMenu({ collapsed }: { collapsed: boolean }) {
 }
 
 function Topbar() {
-  const { branch, restaurant } = useActiveBranch();
   return (
-    <header className="sticky top-0 z-30 flex h-16 items-center gap-3 border-b border-border/70 bg-background/88 px-3 backdrop-blur sm:px-6">
+    <header className="sticky top-0 z-30 flex h-11 shrink-0 items-center border-b border-border/70 bg-background/92 px-3 backdrop-blur sm:px-5">
       <SidebarTrigger />
-      <div className="hidden min-w-0 sm:block">
-        <div className="truncate text-sm font-medium">{restaurant?.name ?? "Angaar Kitchen"}</div>
-        <div className="text-xs text-muted-foreground">Restaurant workspace</div>
-      </div>
-      <div className="ml-auto flex items-center gap-2">
-        <Button variant="outline" size="sm" className="gap-2" disabled>
-          <Store className="h-4 w-4" />
-          <span className="max-w-[180px] truncate">{branch?.name ?? "Angaar Kitchen"}</span>
-        </Button>
-      </div>
+      <span className="ml-3 text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground sm:hidden">Angaar Kitchen</span>
     </header>
   );
 }

@@ -1,5 +1,6 @@
-import { and, desc, eq, gte, isNotNull, lt, lte, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, lt, lte, ne, sql } from "drizzle-orm";
 import { db } from "@/db/client.server";
+import { getTrendGranularity } from "@/lib/dashboard-trends";
 import {
   inventoryItems,
   inventoryFifoConsumptions,
@@ -19,9 +20,13 @@ export async function getDashboardSummary(input: {
   endAt: string;
   startDate: string;
   endDate: string;
+  businessDayStartTime: string;
+  datePreset: "today" | "week" | "month" | "year" | "custom";
   includeUsage: boolean;
 }) {
   await requireBranchRole(input.userId, input.branchId);
+
+  const trendGranularity = getTrendGranularity(input.datePreset, input.startDate, input.endDate);
 
   const orderRowsQuery = db
     .select({
@@ -32,6 +37,7 @@ export async function getDashboardSummary(input: {
       grandTotal: orders.grandTotal,
       createdAt: orders.createdAt,
       customerName: orders.customerName,
+      tableLabel: orders.tableLabel,
     })
     .from(orders)
     .where(
@@ -41,8 +47,8 @@ export async function getDashboardSummary(input: {
         lt(orders.createdAt, new Date(input.endAt)),
       ),
     )
-    .orderBy(desc(orders.createdAt));
-
+    .orderBy(desc(orders.createdAt))
+    .limit(12);
   const movementCosts = db
     .select({
       relatedOrderId: inventoryMovements.relatedOrderId,
@@ -87,14 +93,30 @@ export async function getDashboardSummary(input: {
     .where(isNotNull(movementCosts.relatedOrderItemId))
     .groupBy(movementCosts.relatedOrderItemId)
     .as("cost_by_order_item");
+  const recentOrderIdsQuery = db
+    .select({ id: orders.id })
+    .from(orders)
+    .where(and(
+      eq(orders.branchId, input.branchId),
+      gte(orders.createdAt, new Date(input.startAt)),
+      lt(orders.createdAt, new Date(input.endAt)),
+    ))
+    .orderBy(desc(orders.createdAt))
+    .limit(12);
+  const inventoryCostQuery = db
+    .select({ total: sql<string>`coalesce(sum(${movementCosts.lineCost}), 0)` })
+    .from(movementCosts);
   const costRowsQuery = db
     .select({
       relatedOrderId: movementCosts.relatedOrderId,
-      relatedOrderItemId: movementCosts.relatedOrderItemId,
       totalCost: sql<string>`sum(${movementCosts.lineCost})`,
     })
     .from(movementCosts)
-    .groupBy(movementCosts.relatedOrderId, movementCosts.relatedOrderItemId);
+    .where(inArray(movementCosts.relatedOrderId, recentOrderIdsQuery))
+    .groupBy(movementCosts.relatedOrderId);
+  const unallocatedInventoryCostQuery = db
+    .select({ total: sql<string>`coalesce(sum(${movementCosts.lineCost}) filter (where ${movementCosts.relatedOrderItemId} is null), 0)` })
+    .from(movementCosts);
 
   const stationBreakdownQuery = input.includeUsage
     ? db
@@ -153,7 +175,12 @@ export async function getDashboardSummary(input: {
         .groupBy(operationalExpenses.stationId)
     : Promise.resolve([]);
   const paymentRowsQuery = db
-        .select({ kind: payments.kind, method: payments.method, amount: payments.amount })
+        .select({
+          method: payments.method,
+          amount: sql<string>`coalesce(sum(${payments.amount}), 0)`,
+          collected: sql<string>`coalesce(sum(${payments.amount}) filter (where ${payments.amount} > 0), 0)`,
+          refunded: sql<string>`coalesce(sum(abs(${payments.amount})) filter (where ${payments.amount} < 0), 0)`,
+        })
         .from(payments)
         .innerJoin(orders, eq(orders.id, payments.orderId))
         .where(and(
@@ -161,7 +188,64 @@ export async function getDashboardSummary(input: {
           eq(orders.status, "completed"),
           gte(orders.createdAt, new Date(input.startAt)),
           lt(orders.createdAt, new Date(input.endAt)),
-        ));
+        ))
+        .groupBy(payments.method);
+  const [startHour = 0, startMinute = 0] = input.businessDayStartTime.split(":").map(Number);
+  const businessDayOffset =
+    (Number.isFinite(startHour) ? startHour : 0) * 60 +
+    (Number.isFinite(startMinute) ? startMinute : 0);
+  const trendMode = trendGranularity;
+  const shiftedOrderTime = sql`(${orders.createdAt} at time zone 'Asia/Karachi') - make_interval(mins => ${businessDayOffset})`;
+  const orderBucketExpression = trendMode === "hour"
+    ? sql<string>`to_char(date_trunc('hour', ${shiftedOrderTime}), 'YYYY-MM-DD#HH24')`
+    : trendMode === "week"
+      ? sql<string>`to_char(date_trunc('week', ${shiftedOrderTime}), 'YYYY-MM-DD')`
+      : trendMode === "month"
+        ? sql<string>`to_char(date_trunc('month', ${shiftedOrderTime}), 'YYYY-MM')`
+        : sql<string>`to_char(${shiftedOrderTime}::date, 'YYYY-MM-DD')`;
+  const orderBucket = orderBucketExpression.as("bucket_key");
+  const orderTrendQuery = db
+    .select({
+      bucketKey: orderBucket,
+      sales: sql<string>`coalesce(sum(${orders.grandTotal}) filter (where ${orders.status} = 'completed'), 0)`,
+      completedCount: sql<number>`count(*) filter (where ${orders.status} = 'completed')::int`,
+      openCount: sql<number>`count(*) filter (where ${orders.status} not in ('completed', 'cancelled', 'voided', 'refunded'))::int`,
+      family: sql<number>`count(*) filter (where ${orders.diningType} = 'dine_in' and ${orders.status} not in ('cancelled', 'voided', 'refunded') and lower(trim(coalesce(${orders.tableLabel}, ''))) ~ '^(f[- ]?[0-9]+|family hall)')::int`,
+      main: sql<number>`count(*) filter (where ${orders.diningType} = 'dine_in' and ${orders.status} not in ('cancelled', 'voided', 'refunded') and lower(trim(coalesce(${orders.tableLabel}, ''))) ~ '^(m[- ]?[0-9]+|main hall)')::int`,
+    })
+    .from(orders)
+    .where(and(
+      eq(orders.branchId, input.branchId),
+      gte(orders.createdAt, new Date(input.startAt)),
+      lt(orders.createdAt, new Date(input.endAt)),
+    ))
+    .groupBy(orderBucket)
+    .orderBy(orderBucket);
+  const shiftedPaymentTime = sql`(${payments.paidAt} at time zone 'Asia/Karachi') - make_interval(mins => ${businessDayOffset})`;
+  const paymentBucketExpression = trendMode === "hour"
+    ? sql<string>`to_char(date_trunc('hour', ${shiftedPaymentTime}), 'YYYY-MM-DD#HH24')`
+    : trendMode === "week"
+      ? sql<string>`to_char(date_trunc('week', ${shiftedPaymentTime}), 'YYYY-MM-DD')`
+      : trendMode === "month"
+        ? sql<string>`to_char(date_trunc('month', ${shiftedPaymentTime}), 'YYYY-MM')`
+        : sql<string>`to_char(${shiftedPaymentTime}::date, 'YYYY-MM-DD')`;
+  const paymentBucket = paymentBucketExpression
+    .as("bucket_key");
+  const paymentTrendQuery = db
+    .select({
+      bucketKey: paymentBucket,
+      amount: sql<string>`coalesce(sum(${payments.amount}), 0)`,
+    })
+    .from(payments)
+    .innerJoin(orders, eq(orders.id, payments.orderId))
+    .where(and(
+      eq(orders.branchId, input.branchId),
+      ne(payments.kind, "void_adjustment"),
+      gte(payments.paidAt, new Date(input.startAt)),
+      lt(payments.paidAt, new Date(input.endAt)),
+    ))
+    .groupBy(paymentBucket)
+    .orderBy(paymentBucket);
   const expenseTotalQuery = db
     .select({ total: sql<string>`coalesce(sum(${operationalExpenses.amount}), 0)` })
     .from(operationalExpenses)
@@ -181,7 +265,10 @@ export async function getDashboardSummary(input: {
     ));
   const [
     orderRows,
+    orderTrendRows,
     costRows,
+    [inventoryCostRow],
+    [unallocatedInventoryCostRow],
     stationRows,
     stationExpenseRows,
     paymentRows,
@@ -189,9 +276,13 @@ export async function getDashboardSummary(input: {
     [lowStock],
     stationBreakdownRows,
     topItemsRows,
+    paymentTrendRows,
   ] = await Promise.all([
     orderRowsQuery,
+    orderTrendQuery,
     costRowsQuery,
+    inventoryCostQuery,
+    unallocatedInventoryCostQuery,
     stationRowsQuery,
     stationExpenseRowsQuery,
     paymentRowsQuery,
@@ -199,19 +290,16 @@ export async function getDashboardSummary(input: {
     lowStockQuery,
     stationBreakdownQuery,
     topItemsQuery,
+    paymentTrendQuery,
   ]);
 
-  let inventoryCost = 0;
+  const inventoryCost = Number(inventoryCostRow?.total ?? 0);
   const costByOrder: Record<string, number> = {};
-  let unallocatedInventoryCost = 0;
+  const unallocatedInventoryCost = Number(unallocatedInventoryCostRow?.total ?? 0);
   for (const row of costRows) {
     const totalCost = Number(row.totalCost || 0);
-    inventoryCost += totalCost;
     if (row.relatedOrderId) {
       costByOrder[row.relatedOrderId] = (costByOrder[row.relatedOrderId] ?? 0) + totalCost;
-    }
-    if (!row.relatedOrderItemId) {
-      unallocatedInventoryCost += totalCost;
     }
   }
 
@@ -246,18 +334,9 @@ export async function getDashboardSummary(input: {
     amount: Number(row.total ?? 0),
   }));
 
-  const orderPaymentNet = paymentRows.reduce(
-    (sum, payment) => sum + Number(payment.amount || 0),
-    0,
-  );
-  const orderPaymentCollected = paymentRows.reduce(
-    (sum, payment) => sum + Math.max(0, Number(payment.amount || 0)),
-    0,
-  );
-  const orderPaymentRefunded = paymentRows.reduce(
-    (sum, payment) => sum + Math.abs(Math.min(0, Number(payment.amount || 0))),
-    0,
-  );
+  const orderPaymentNet = paymentRows.reduce((sum, payment) => sum + Number(payment.amount || 0), 0);
+  const orderPaymentCollected = paymentRows.reduce((sum, payment) => sum + Number(payment.collected || 0), 0);
+  const orderPaymentRefunded = paymentRows.reduce((sum, payment) => sum + Number(payment.refunded || 0), 0);
   const paymentMethodsByName = new Map<string, number>();
   for (const payment of paymentRows) {
     const name = payment.method ?? "other";
@@ -273,6 +352,7 @@ export async function getDashboardSummary(input: {
       grand_total: order.grandTotal,
       created_at: order.createdAt.toISOString(),
       customer_name: order.customerName,
+      table_label: order.tableLabel,
     })),
     inventoryCost,
     costByOrder,
@@ -282,6 +362,20 @@ export async function getDashboardSummary(input: {
     unallocatedInventoryCost,
     topItems,
     paymentMethods: [...paymentMethodsByName.entries()].map(([method, amount]) => ({ method, amount })),
+    paymentTrend: paymentTrendRows.map((row) => ({
+      bucket_key: row.bucketKey,
+      amount: Number(row.amount ?? 0),
+    })),
+    orderTrend: orderTrendRows.map((row) => ({
+      bucket_key: row.bucketKey,
+      sales: Number(row.sales ?? 0),
+      family: Number(row.family ?? 0),
+      main: Number(row.main ?? 0),
+    })),
+    completedCount: orderTrendRows.reduce((sum, row) => sum + Number(row.completedCount ?? 0), 0),
+    completedRevenue: orderTrendRows.reduce((sum, row) => sum + Number(row.sales ?? 0), 0),
+    openOrderCount: orderTrendRows.reduce((sum, row) => sum + Number(row.openCount ?? 0), 0),
+    trendGranularity,
     orderPaymentNet,
     orderPaymentCollected,
     orderPaymentRefunded,

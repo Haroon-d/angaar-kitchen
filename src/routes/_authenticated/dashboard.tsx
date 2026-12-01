@@ -15,12 +15,11 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import {
-  Bar,
-  BarChart,
   CartesianGrid,
   Cell,
   Line,
   LineChart,
+  Legend,
   Pie,
   PieChart,
   ResponsiveContainer,
@@ -33,6 +32,15 @@ import { appDb as supabase } from "@/lib/app-db";
 import { useActiveBranch } from "@/hooks/use-active-branch";
 import { useAuth, useMyRoles, isAdmin, isManager } from "@/hooks/use-auth";
 import { isPostgresAuthEnabled } from "@/lib/auth-backend";
+import {
+  getTrendGranularity,
+  makeHallTrend,
+  makeHallTrendFromBuckets,
+  makeSalesTrend,
+  makeSalesTrendFromBuckets,
+  type HallTrendRow,
+  type SalesTrendRow,
+} from "@/lib/dashboard-trends";
 import { getDashboardItemUsagePostgres, getDashboardSummaryPostgres } from "@/lib/dashboard.postgres.functions";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -74,6 +82,7 @@ type DashboardOrderRow = {
   grand_total: number | string | null;
   created_at: string;
   customer_name: string | null;
+  table_label?: string | null;
 };
 
 type DashboardExpenseRow = {
@@ -101,9 +110,10 @@ function DashboardPage() {
   const [includeInventoryCost, setIncludeInventoryCost] = useState(false);
   const [includeExpenses, setIncludeExpenses] = useState(true);
   const [datePreset, setDatePreset] = useState("year");
+  const trendGranularity = getTrendGranularity(datePreset, startDate, endDate);
 
   const todayQ = useQuery({
-    queryKey: ["dashboard-today", branch?.id, startDate, endDate, businessDayStart],
+    queryKey: ["dashboard-today", branch?.id, startDate, endDate, businessDayStart, datePreset, trendGranularity],
     enabled: !!branch && (!postgresEnabled || !!session),
     staleTime: 30_000,
     refetchInterval: startDate === todayValue && endDate === todayValue ? 60_000 : false,
@@ -118,6 +128,8 @@ function DashboardPage() {
             endAt: bounds.end,
             startDate,
             endDate,
+            businessDayStartTime: businessDayStart,
+            datePreset: datePreset as "today" | "week" | "month" | "year" | "custom",
             includeUsage: admin || manager,
           },
           headers: authHeaders(session?.access_token ?? readPostgresToken()),
@@ -128,7 +140,7 @@ function DashboardPage() {
         .from("orders")
         .select(
           `
-          id, order_no, dining_type, status, grand_total, created_at, customer_name
+          id, order_no, dining_type, status, grand_total, created_at, customer_name, table_label
         `,
         )
         .eq("branch_id", branch!.id)
@@ -185,6 +197,7 @@ function DashboardPage() {
         unallocatedInventoryCost: inventoryCost,
         topItems: [],
         paymentMethods: [],
+        paymentTrend: [],
         orderPaymentNet: 0,
         orderPaymentCollected: 0,
         orderPaymentRefunded: 0,
@@ -237,9 +250,14 @@ function DashboardPage() {
 
   const orders = todayQ.data?.orders ?? [];
   const completed = orders.filter((o) => o.status === "completed");
-  const revenue = completed.reduce((s, o) => s + Number(o.grand_total || 0), 0);
   const open = orders.filter((o) => !TERMINAL_ORDER_STATUSES.includes(o.status));
-  const avg = completed.length ? revenue / completed.length : 0;
+  const postgresSummary = todayQ.data && "completedCount" in todayQ.data ? todayQ.data : undefined;
+  const completedCount = postgresEnabled ? Number(postgresSummary?.completedCount ?? 0) : completed.length;
+  const revenue = postgresEnabled
+    ? Number(postgresSummary?.completedRevenue ?? 0)
+    : completed.reduce((sum, order) => sum + Number(order.grand_total || 0), 0);
+  const openCount = postgresEnabled ? Number(postgresSummary?.openOrderCount ?? 0) : open.length;
+  const avg = completedCount ? revenue / completedCount : 0;
 
   const inventoryCost = todayQ.data?.inventoryCost ?? 0;
   const otherCosts = todayQ.data?.otherCosts ?? 0;
@@ -259,7 +277,13 @@ function DashboardPage() {
   const usageRows = usageQ.data ?? [];
   const menuUsage = usageRows.filter((row) => row.report_type === "menu_item");
   const inventoryUsage = usageRows.filter((row) => row.report_type === "inventory_item");
-  const salesTrend = makeSalesTrend(completed, startDate, endDate, businessDayStart);
+  const effectiveGranularity = postgresSummary?.trendGranularity ?? trendGranularity;
+  const salesTrend = postgresSummary
+    ? makeSalesTrendFromBuckets(postgresSummary.orderTrend ?? [], postgresSummary.paymentTrend ?? [], startDate, endDate, businessDayStart, effectiveGranularity)
+    : makeSalesTrend(orders, [], startDate, endDate, businessDayStart, effectiveGranularity);
+  const hallTrend = postgresSummary
+    ? makeHallTrendFromBuckets(postgresSummary.orderTrend ?? [], startDate, endDate, businessDayStart, effectiveGranularity)
+    : makeHallTrend(orders, startDate, endDate, businessDayStart, effectiveGranularity);
 
   const handleResetDates = () => {
     const dateStr = businessDateInputValue(businessDayStart);
@@ -387,28 +411,28 @@ function DashboardPage() {
       <div className="ak-dashboard-secondary-kpis grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
         {admin && postgresEnabled && <Stat icon={WalletCards} label="Collected sales" value={formatMoney(orderPaymentNet, symbol)} to="/expenses" highlight={orderPaymentRefunded > 0} />}
         {admin && !postgresEnabled && <Stat icon={TrendingUp} label="Average ticket" value={formatMoney(avg, symbol)} />}
-        <Stat icon={Receipt} label="Orders completed" value={String(completed.length)} to="/orders" />
-        <Stat icon={ChefHat} label="Open tickets" value={String(open.length)} to="/orders" highlight={open.length > 0} />
+        <Stat icon={Receipt} label="Orders completed" value={String(completedCount)} to="/orders" />
+        <Stat icon={ChefHat} label="Open tickets" value={String(openCount)} to="/orders" highlight={openCount > 0} />
         <Stat icon={Package} label="Low stock items" value={String(lowStockCount)} to="/inventory" highlight={lowStockCount > 0} />
       </div>
 
       {(admin || manager) && (
         <>
-          <div className="grid gap-3 xl:grid-cols-12">
-            <div className="xl:col-span-4"><SalesByCategory rows={stationBreakdown} symbol={symbol} /></div>
-            <div className="xl:col-span-5"><StationPerformanceChart rows={stationBreakdown} stationCosts={stationCosts} includeInventoryCost={admin && includeInventoryCost} includeExpenses={admin && includeExpenses} symbol={symbol} /></div>
-            <div className="xl:col-span-3"><TopSellingDishes rows={topItems} symbol={symbol} /></div>
+          <div className="grid min-w-0 gap-3 xl:grid-cols-12">
+            <div className="min-w-0 xl:col-span-7"><SalesTrendChart rows={salesTrend} symbol={symbol} /></div>
+            <div className="min-w-0 xl:col-span-5"><StationSalesDonut rows={stationBreakdown} symbol={symbol} /></div>
           </div>
-          <div className="grid gap-3 xl:grid-cols-12">
-            <div className={admin ? "xl:col-span-5" : "xl:col-span-12"}><SalesTrendChart rows={salesTrend} symbol={symbol} /></div>
-            {admin && <div className="xl:col-span-7"><StationPerformance rows={stationBreakdown} stationCosts={stationCosts} unallocatedInventoryCost={unallocatedInventoryCost} includeInventoryCost={includeInventoryCost} includeExpenses={includeExpenses} symbol={symbol} /></div>}
+          <div className="grid min-w-0 gap-3 xl:grid-cols-12">
+            <div className="min-w-0 xl:col-span-7"><HallOrdersTrendChart rows={hallTrend} /></div>
+            <div className="min-w-0 xl:col-span-5"><TopSellingDishes rows={topItems} symbol={symbol} /></div>
           </div>
+          {admin && <StationPerformance rows={stationBreakdown} stationCosts={stationCosts} unallocatedInventoryCost={unallocatedInventoryCost} includeInventoryCost={includeInventoryCost} includeExpenses={includeExpenses} symbol={symbol} />}
           {admin && <div className="grid gap-3 xl:grid-cols-3">
             <FinancialBreakdown inventoryCost={inventoryCost} expenses={otherCosts} profit={totalProfit} includeInventoryCost={includeInventoryCost} includeExpenses={includeExpenses} selectedCosts={totalCosts} symbol={symbol} />
             <PaymentMethodsCard rows={paymentMethods} symbol={symbol} />
-            <OperationsHighlights lowStockCount={lowStockCount} openOrders={open.length} collectionGap={postgresEnabled ? collectionGap : undefined} symbol={symbol} />
+            <OperationsHighlights lowStockCount={lowStockCount} openOrders={openCount} collectionGap={postgresEnabled ? collectionGap : undefined} symbol={symbol} />
           </div>}
-          {!admin && <OperationsHighlights lowStockCount={lowStockCount} openOrders={open.length} symbol={symbol} />}
+          {!admin && <OperationsHighlights lowStockCount={lowStockCount} openOrders={openCount} symbol={symbol} />}
         </>
       )}
 
@@ -647,65 +671,41 @@ type StationCostRow = { station_id: string | null; station_name: string; amount:
 
 type TopItemRow = { item_name: string; quantity: number; sales: number; order_count: number };
 type PaymentMethodRow = { method: string; amount: number };
-type TrendRow = { day: string; sales: number; orders: number };
-
 const CHART_COLORS = ["#7f1d32", "#e7a73d", "#6c6584", "#c8832e", "#9aa3b0", "#ba5c38", "#3d806c"];
 
-function SalesByCategory({ rows, symbol }: { rows: StationBreakdownRow[]; symbol: string }) {
-  const dataByCategory = new Map<string, number>();
-  for (const row of rows) {
-    if (row.category_name === "Historical category unavailable") continue;
-    dataByCategory.set(row.category_name, (dataByCategory.get(row.category_name) ?? 0) + row.sales);
-  }
-  const data = [...dataByCategory.entries()].map(([name, sales]) => ({ name, sales })).sort((a, b) => b.sales - a.sales);
-  const total = data.reduce((sum, row) => sum + row.sales, 0);
-  return (
-    <Card className="h-full">
-      <CardHeader className="pb-2"><CardTitle className="text-base">Sales by category</CardTitle><p className="text-xs text-muted-foreground">Saved category snapshots · before order-level discounts and fees</p></CardHeader>
-      <CardContent>
-        {data.length ? <div className="grid grid-cols-[minmax(120px,1fr)_minmax(110px,1fr)] items-center gap-2">
-          <div className="relative h-[190px]">
-            <ResponsiveContainer width="100%" height="100%"><PieChart><Pie data={data} dataKey="sales" nameKey="name" innerRadius={54} outerRadius={82} paddingAngle={2} stroke="none">{data.map((entry, index) => <Cell key={entry.name} fill={CHART_COLORS[index % CHART_COLORS.length]} />)}</Pie><Tooltip formatter={(value) => formatMoney(Number(value), symbol)} /></PieChart></ResponsiveContainer>
-            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center"><span className="text-[10px] text-muted-foreground">Menu sales</span><strong className="text-center text-xs">{formatMoney(total, symbol)}</strong></div>
-          </div>
-          <div className="space-y-2">{data.slice(0, 6).map((entry, index) => <div key={entry.name} className="flex items-start gap-2 text-xs"><span className="mt-1 h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: CHART_COLORS[index % CHART_COLORS.length] }} /><span className="min-w-0 flex-1 truncate">{entry.name}</span><span className="font-mono">{total ? `${(entry.sales / total * 100).toFixed(1)}%` : "0%"}</span></div>)}</div>
-        </div> : <div className="flex h-[190px] items-center justify-center text-center text-sm text-muted-foreground">Historical sales are preserved, but their order-time category snapshots are unavailable. New sales will appear here once categories are assigned.</div>}
-      </CardContent>
-    </Card>
-  );
-}
-
-function StationPerformanceChart({ rows, stationCosts, includeInventoryCost, includeExpenses, symbol }: { rows: StationBreakdownRow[]; stationCosts: StationCostRow[]; includeInventoryCost: boolean; includeExpenses: boolean; symbol: string }) {
-  const dataMap = new Map<string, { station: string; sales: number; cost: number }>();
+function StationSalesDonut({ rows, symbol }: { rows: StationBreakdownRow[]; symbol: string }) {
+  const dataMap = new Map<string, { name: string; sales: number }>();
   for (const row of rows) {
     if (!row.station_id) continue;
-    const key = row.station_id;
-    const value = dataMap.get(key) ?? { station: row.station_name, sales: 0, cost: 0 };
+    const value = dataMap.get(row.station_id) ?? { name: row.station_name, sales: 0 };
     value.sales += row.sales;
-    if (includeInventoryCost) value.cost += row.inventory_cost;
-    dataMap.set(key, value);
-  }
-  for (const row of stationCosts) {
-    if (!includeExpenses || !row.station_id) continue;
-    const value = dataMap.get(row.station_id) ?? { station: row.station_name, sales: 0, cost: 0 };
-    value.cost += row.amount;
     dataMap.set(row.station_id, value);
   }
   const data = [...dataMap.values()].sort((a, b) => b.sales - a.sales);
-  return <Card className="h-full"><CardHeader className="pb-2"><CardTitle className="text-base">Station performance</CardTitle><p className="text-xs text-muted-foreground">{includeInventoryCost || includeExpenses ? "Sales compared with selected, station-linked costs" : "Sales grouped by saved order-time station"}</p></CardHeader><CardContent>
-    {data.length ? <div className="h-[210px]"><ResponsiveContainer width="100%" height="100%"><BarChart data={data} margin={{ top: 8, right: 8, left: -18, bottom: 12 }}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="station" tick={{ fontSize: 10 }} interval={0} angle={-12} textAnchor="end" height={48} /><YAxis tick={{ fontSize: 10 }} /><Tooltip formatter={(value) => formatMoney(Number(value), symbol)} /><Bar dataKey="sales" name="Sales" fill="#7f1d32" radius={[4, 4, 0, 0]} />{(includeInventoryCost || includeExpenses) && <Bar dataKey="cost" name="Selected cost" fill="#e7a73d" radius={[4, 4, 0, 0]} />}</BarChart></ResponsiveContainer></div> : <div className="flex h-[210px] items-center justify-center text-center text-sm text-muted-foreground">No saved station assignments are available for sales in this period. Historical sales remain unassigned until an accounting policy is approved.</div>}
+  const total = data.reduce((sum, row) => sum + row.sales, 0);
+  return <Card className="dashboard-chart-card h-full"><CardHeader className="pb-1"><CardTitle className="text-base">Station sales mix</CardTitle><p className="text-xs text-muted-foreground">Order-time station snapshots; historical sales stay unassigned</p></CardHeader><CardContent>
+    {data.length ? <div className="grid min-h-[245px] min-w-0 grid-cols-1 items-center gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)]">
+      <div className="relative h-[230px]"><ResponsiveContainer width="100%" height="100%"><PieChart><Pie data={data} dataKey="sales" nameKey="name" innerRadius={67} outerRadius={100} paddingAngle={3} stroke="none">{data.map((entry, index) => <Cell key={entry.name} fill={CHART_COLORS[index % CHART_COLORS.length]} />)}</Pie><Tooltip formatter={(value) => formatMoney(Number(value), symbol)} /></PieChart></ResponsiveContainer><div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center"><span className="text-[10px] uppercase tracking-wide text-muted-foreground">Attributed</span><strong className="text-sm">{formatMoney(total, symbol)}</strong></div></div>
+      <div className="space-y-3">{data.slice(0, 6).map((entry, index) => <div key={entry.name} className="flex items-center gap-2 text-xs"><span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: CHART_COLORS[index % CHART_COLORS.length] }} /><span className="min-w-0 flex-1 truncate font-medium">{entry.name}</span><span className="font-mono text-foreground">{total ? `${(entry.sales / total * 100).toFixed(1)}%` : "0%"}</span></div>)}</div>
+    </div> : <div className="flex min-h-[245px] flex-col items-center justify-center gap-2 px-4 text-center"><span className="text-sm font-medium">No station-attributed sales yet</span><span className="max-w-sm text-xs text-muted-foreground">New orders will appear after their menu categories are assigned to a station. Older orders remain unchanged.</span></div>}
   </CardContent></Card>;
 }
 
 function TopSellingDishes({ rows, symbol }: { rows: TopItemRow[]; symbol: string }) {
-  return <Card className="h-full"><CardHeader className="flex-row items-center justify-between pb-2"><div><CardTitle className="text-base">Top selling dishes</CardTitle><p className="mt-1 text-xs text-muted-foreground">Completed orders</p></div><Link to="/orders" className="text-xs font-semibold text-primary">View orders →</Link></CardHeader><CardContent>
+  return <Card className="min-w-0"><CardHeader className="flex-row flex-wrap items-center justify-between gap-2 pb-2"><div><CardTitle className="text-base">Top selling dishes</CardTitle><p className="mt-1 text-xs text-muted-foreground">Completed orders</p></div><Link to="/orders" className="text-xs font-semibold text-primary">View orders →</Link></CardHeader><CardContent>
     {rows.length ? <ol className="divide-y divide-border/60">{rows.map((row, index) => <li key={`${row.item_name}-${index}`} className="flex items-center gap-2 py-3"><span className="w-5 text-xs text-muted-foreground">{index + 1}</span><div className="min-w-0 flex-1"><p className="truncate text-sm font-medium">{row.item_name}</p><p className="text-xs text-muted-foreground">{row.order_count} orders · {formatQuantity(row.quantity)} items</p></div><span className="whitespace-nowrap text-xs font-mono">{formatMoney(row.sales, symbol)}</span></li>)}</ol> : <div className="flex h-[210px] items-center justify-center text-center text-sm text-muted-foreground">No completed menu-item sales in this period.</div>}
   </CardContent></Card>;
 }
 
-function SalesTrendChart({ rows, symbol }: { rows: TrendRow[]; symbol: string }) {
-  return <Card className="h-full"><CardHeader className="pb-2"><CardTitle className="text-base">Billed sales trend</CardTitle><p className="text-xs text-muted-foreground">Completed order billed totals by business day</p></CardHeader><CardContent>
-    {rows.length ? <div className="h-[260px]"><ResponsiveContainer width="100%" height="100%"><LineChart data={rows} margin={{ top: 10, right: 12, left: -12, bottom: 4 }}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="day" tick={{ fontSize: 10 }} minTickGap={18} /><YAxis tick={{ fontSize: 10 }} /><Tooltip formatter={(value) => formatMoney(Number(value), symbol)} /><Line type="monotone" dataKey="sales" name="Sales" stroke="#9f1833" strokeWidth={2.5} dot={{ r: 3, fill: "#9f1833" }} activeDot={{ r: 5 }} /></LineChart></ResponsiveContainer></div> : <div className="flex h-[260px] items-center justify-center text-sm text-muted-foreground">No completed sales to chart in this period.</div>}
+function SalesTrendChart({ rows, symbol }: { rows: SalesTrendRow[]; symbol: string }) {
+  return <Card className="dashboard-chart-card h-full"><CardHeader className="pb-1"><CardTitle className="text-base">Sales &amp; payments</CardTitle><p className="text-xs text-muted-foreground">Billed order sales compared with payments received by business day</p></CardHeader><CardContent>
+    {rows.length ? <div className="h-[250px]"><ResponsiveContainer width="100%" height="100%"><LineChart data={rows} margin={{ top: 12, right: 16, left: -8, bottom: 4 }}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="label" tick={{ fontSize: 10 }} minTickGap={18} /><YAxis tick={{ fontSize: 10 }} tickFormatter={(value) => compactMoney(Number(value))} /><Tooltip labelFormatter={(label) => rows.find((row) => row.label === label)?.periodLabel ?? String(label)} formatter={(value) => formatMoney(Number(value), symbol)} /><Legend verticalAlign="top" height={32} /><Line type="monotone" dataKey="sales" name="Completed sales" stroke="#ff7445" strokeWidth={3} dot={false} activeDot={{ r: 5 }} /><Line type="monotone" dataKey="payments" name="Net payments" stroke="#43c6a5" strokeWidth={2.5} dot={false} activeDot={{ r: 5 }} /></LineChart></ResponsiveContainer></div> : <div className="flex h-[250px] items-center justify-center text-sm text-muted-foreground">No sales or payments recorded in this period.</div>}
+  </CardContent></Card>;
+}
+
+function HallOrdersTrendChart({ rows }: { rows: HallTrendRow[] }) {
+  return <Card className="dashboard-chart-card h-full"><CardHeader className="pb-1"><CardTitle className="text-base">Dining hall demand</CardTitle><p className="text-xs text-muted-foreground">Dine-in orders assigned to a saved Family Hall or Main Hall table</p></CardHeader><CardContent>
+    {rows.length ? <div className="h-[240px]"><ResponsiveContainer width="100%" height="100%"><LineChart data={rows} margin={{ top: 12, right: 16, left: -18, bottom: 4 }}><CartesianGrid strokeDasharray="3 3" vertical={false} /><XAxis dataKey="label" tick={{ fontSize: 10 }} minTickGap={18} /><YAxis allowDecimals={false} tick={{ fontSize: 10 }} /><Tooltip labelFormatter={(label) => rows.find((row) => row.label === label)?.periodLabel ?? String(label)} /><Legend verticalAlign="top" height={32} /><Line type="monotone" dataKey="family" name="Family Hall" stroke="#eab54f" strokeWidth={2.5} dot={false} activeDot={{ r: 5 }} /><Line type="monotone" dataKey="main" name="Main Hall" stroke="#68a9e8" strokeWidth={2.5} dot={false} activeDot={{ r: 5 }} /></LineChart></ResponsiveContainer></div> : <div className="flex h-[240px] flex-col items-center justify-center gap-2 text-center"><span className="text-sm font-medium">Hall trend will appear with labeled dine-in orders</span><span className="max-w-sm text-xs text-muted-foreground">Saved hall table labels identify these orders; delivery and takeaway are excluded.</span></div>}
   </CardContent></Card>;
 }
 
@@ -715,7 +715,7 @@ function FinancialBreakdown({ inventoryCost, expenses, profit, includeInventoryC
     ...(includeExpenses ? [{ name: "Operating expenses", value: expenses }] : []),
     ...(profit > 0 ? [{ name: "Estimated profit", value: profit }] : []),
   ].filter((row) => row.value > 0);
-  return <Card><CardHeader className="pb-2"><CardTitle className="text-base">Financial breakdown</CardTitle></CardHeader><CardContent className="grid grid-cols-[130px_1fr] items-center gap-3">
+  return <Card className="min-w-0"><CardHeader className="pb-2"><CardTitle className="text-base">Financial breakdown</CardTitle></CardHeader><CardContent className="grid min-w-0 grid-cols-[minmax(84px,0.8fr)_minmax(0,1.2fr)] items-center gap-2 sm:gap-3">
     <div className="relative h-[140px]">{data.length ? <><ResponsiveContainer width="100%" height="100%"><PieChart><Pie data={data} dataKey="value" nameKey="name" innerRadius={35} outerRadius={62} stroke="none">{data.map((row, index) => <Cell key={row.name} fill={CHART_COLORS[index % CHART_COLORS.length]} />)}</Pie><Tooltip formatter={(value) => formatMoney(Number(value), symbol)} /></PieChart></ResponsiveContainer></> : <div className="flex h-full items-center justify-center text-xs text-muted-foreground">No costs</div>}</div>
     <div className="space-y-2 text-xs">{data.map((row, index) => <div key={row.name} className="flex items-center gap-2"><span className="h-2 w-2 rounded-full" style={{ backgroundColor: CHART_COLORS[index % CHART_COLORS.length] }} /><span className="min-w-0 flex-1">{row.name}</span><span className="font-mono">{formatMoney(row.value, symbol)}</span></div>)}<div className="border-t pt-2"><div className="flex justify-between gap-2"><span>Selected total costs</span><b>{formatMoney(selectedCosts, symbol)}</b></div></div></div>
   </CardContent></Card>;
@@ -739,24 +739,10 @@ function OperationsHighlights({ lowStockCount, openOrders, collectionGap, symbol
   return <Card><CardHeader className="pb-2"><CardTitle className="text-base">Business alerts</CardTitle></CardHeader><CardContent className="divide-y divide-border/60">{alerts.map((row) => <Link key={row.label} to={row.to} className="flex items-center gap-3 py-3 first:pt-1 last:pb-1"><span className={`flex h-8 w-8 items-center justify-center rounded-full ${row.alert ? "bg-amber-500/15 text-amber-700" : "bg-muted text-muted-foreground"}`}><Activity className="h-4 w-4" /></span><span className="min-w-0 flex-1"><span className="block text-sm font-medium">{row.label}</span><span className="block truncate text-xs text-muted-foreground">{row.detail}</span></span><span className="text-sm font-semibold">{row.value}</span></Link>)}</CardContent></Card>;
 }
 
-function makeSalesTrend(orders: DashboardOrderRow[], startDate: string, endDate: string, businessDayStart: string): TrendRow[] {
-  const daily = new Map<string, TrendRow>();
-  for (const order of orders) {
-    const date = businessDateForOrder(order.created_at, businessDayStart);
-    if (date < startDate || date > endDate) continue;
-    const row = daily.get(date) ?? { day: date.slice(5), sales: 0, orders: 0 };
-    row.sales += Number(order.grand_total || 0);
-    row.orders += 1;
-    daily.set(date, row);
-  }
-  return [...daily.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, row]) => row);
-}
-
-function businessDateForOrder(value: string, startTime: string) {
-  const formatter = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Karachi", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-  const parts = Object.fromEntries(formatter.formatToParts(new Date(value)).map((part) => [part.type, part.value]));
-  const date = `${parts.year}-${parts.month}-${parts.day}`;
-  return `${parts.hour}:${parts.minute}` < startTime ? shiftDateInput(date, -1) : date;
+function compactMoney(value: number) {
+  if (Math.abs(value) >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}m`;
+  if (Math.abs(value) >= 1_000) return `${(value / 1_000).toFixed(0)}k`;
+  return String(Math.round(value));
 }
 
 function shiftDateInput(value: string, amount: number) {
@@ -923,9 +909,9 @@ function Stat({
         <div className="flex items-center justify-between">
           <div className="min-w-0 pr-1">
             <p className="truncate whitespace-nowrap text-xs font-medium text-muted-foreground" title={label}>{label}</p>
-            <p className="mt-1 flex min-w-0 items-baseline gap-1 whitespace-nowrap text-xl font-bold leading-none tracking-tight sm:text-2xl">
+            <p className="mt-1 flex min-w-0 flex-wrap items-baseline gap-x-1 text-[clamp(0.9rem,2.2vw,1.5rem)] font-bold leading-tight tracking-tight">
               {hasCurrency && <span className="shrink-0 text-[10px] sm:text-[11px]">Rs</span>}
-              <span className="min-w-0 whitespace-nowrap">{amountText}</span>
+              <span className="min-w-0 break-words [overflow-wrap:anywhere]">{amountText}</span>
             </p>
           </div>
           <div
