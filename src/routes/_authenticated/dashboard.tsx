@@ -33,7 +33,7 @@ import { appDb as supabase } from "@/lib/app-db";
 import { useActiveBranch } from "@/hooks/use-active-branch";
 import { useAuth, useMyRoles, isAdmin, isManager } from "@/hooks/use-auth";
 import { isPostgresAuthEnabled } from "@/lib/auth-backend";
-import { getDashboardSummaryPostgres } from "@/lib/dashboard.postgres.functions";
+import { getDashboardItemUsagePostgres, getDashboardSummaryPostgres } from "@/lib/dashboard.postgres.functions";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -207,9 +207,20 @@ function DashboardPage() {
   });
   const usageQ = useQuery({
     queryKey: ["item-usage-report", branch?.id, startDate, endDate, businessDayStart],
-    enabled: !!branch && !postgresEnabled && (admin || manager),
+    enabled: !!branch && (admin || manager) && (!postgresEnabled || !!session),
     queryFn: async () => {
       const bounds = businessDateRangeUtcBounds(startDate, endDate, businessDayStart);
+      if (postgresEnabled) {
+        const rows = await getDashboardItemUsagePostgres({
+          data: {
+            branchId: branch!.id,
+            startAt: bounds.start,
+            endAt: bounds.end,
+          },
+          headers: authHeaders(session?.access_token ?? readPostgresToken()),
+        });
+        return toUsageReportRows(rows);
+      }
       const rpcCall = supabase.rpc.bind(supabase) as unknown as (
         fn: string,
         args: Record<string, unknown>,
@@ -245,7 +256,7 @@ function DashboardPage() {
   const topItems = todayQ.data?.topItems ?? [];
   const paymentMethods = todayQ.data?.paymentMethods ?? [];
   const lowStockCount = postgresEnabled ? (todayQ.data?.lowStockCount ?? 0) : (lowStockQ.data ?? 0);
-  const usageRows = postgresEnabled ? (todayQ.data?.usageRows ?? []) : (usageQ.data ?? []);
+  const usageRows = usageQ.data ?? [];
   const menuUsage = usageRows.filter((row) => row.report_type === "menu_item");
   const inventoryUsage = usageRows.filter((row) => row.report_type === "inventory_item");
   const salesTrend = makeSalesTrend(completed, startDate, endDate, businessDayStart);
@@ -414,6 +425,7 @@ function DashboardPage() {
             <UsageTable
               title="Menu items sold or in progress"
               emptyText="No menu items moved in this period."
+              loading={usageQ.isLoading}
               rows={menuUsage}
               metricLabel="Qty"
               moneyLabel="Sales"
@@ -423,6 +435,7 @@ function DashboardPage() {
             <UsageTable
               title="Inventory consumed"
               emptyText="No recipe stock consumed in this period."
+              loading={usageQ.isLoading}
               rows={inventoryUsage}
               metricLabel="Used"
               moneyLabel="Cost"
@@ -508,6 +521,7 @@ function DashboardPage() {
 function UsageTable({
   title,
   emptyText,
+  loading,
   rows,
   metricLabel,
   moneyLabel,
@@ -516,6 +530,7 @@ function UsageTable({
 }: {
   title: string;
   emptyText: string;
+  loading: boolean;
   rows: UsageReportRow[];
   metricLabel: string;
   moneyLabel: string;
@@ -532,7 +547,7 @@ function UsageTable({
       </div>
       {rows.length === 0 ? (
         <div className="rounded-md border border-border/70 py-10 text-center text-sm text-muted-foreground">
-          {emptyText}
+          {loading ? "Loading item details…" : emptyText}
         </div>
       ) : (
         <div className="overflow-x-auto rounded-md border border-border/70">

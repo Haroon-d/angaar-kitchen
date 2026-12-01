@@ -179,10 +179,6 @@ export async function getDashboardSummary(input: {
       eq(inventoryItems.isActive, true),
       sql`${inventoryItems.currentQty} <= ${inventoryItems.reorderLevel}`,
     ));
-  const usageRowsQuery = input.includeUsage
-    ? getItemUsage(input.branchId, input.startAt, input.endAt)
-    : Promise.resolve([]);
-
   const [
     orderRows,
     costRows,
@@ -191,7 +187,6 @@ export async function getDashboardSummary(input: {
     paymentRows,
     [expenseTotal],
     [lowStock],
-    usageRows,
     stationBreakdownRows,
     topItemsRows,
   ] = await Promise.all([
@@ -202,7 +197,6 @@ export async function getDashboardSummary(input: {
     paymentRowsQuery,
     expenseTotalQuery,
     lowStockQuery,
-    usageRowsQuery,
     stationBreakdownQuery,
     topItemsQuery,
   ]);
@@ -292,9 +286,19 @@ export async function getDashboardSummary(input: {
     orderPaymentCollected,
     orderPaymentRefunded,
     lowStockCount: Number(lowStock?.count ?? 0),
-    usageRows,
+    usageRows: [],
   };
   return summary;
+}
+
+export async function getDashboardItemUsage(input: {
+  userId: string;
+  branchId: string;
+  startAt: string;
+  endAt: string;
+}) {
+  await requireBranchRole(input.userId, input.branchId);
+  return getItemUsage(input.branchId, input.startAt, input.endAt);
 }
 
 async function getItemUsage(branchId: string, startAt: string, endAt: string) {

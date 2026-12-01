@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requirePostgresAuth } from "@/integrations/postgres/auth-middleware";
-import { getDashboardSummary } from "@/services/dashboard.service.server";
+import { getDashboardItemUsage, getDashboardSummary } from "@/services/dashboard.service.server";
 
 const DashboardSummarySchema = z.object({
   branchId: z.string().uuid(),
@@ -25,6 +25,25 @@ export const getDashboardSummaryPostgres = createServerFn({ method: "GET" })
       startDate: data.startDate,
       endDate: data.endDate,
       includeUsage: data.includeUsage,
+    });
+  });
+
+const DashboardItemUsageSchema = z.object({
+  branchId: z.string().uuid(),
+  startAt: z.string().datetime(),
+  endAt: z.string().datetime(),
+});
+
+export const getDashboardItemUsagePostgres = createServerFn({ method: "GET" })
+  .middleware([requirePostgresAuth])
+  .inputValidator((input) => DashboardItemUsageSchema.parse(input))
+  .handler(async ({ data, context }) => {
+    const auth = requireAuthContext(context);
+    return getDashboardItemUsage({
+      userId: auth.userId,
+      branchId: data.branchId,
+      startAt: data.startAt,
+      endAt: data.endAt,
     });
   });
 
