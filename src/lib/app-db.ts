@@ -13,7 +13,7 @@ import {
 type QueryError = { message: string };
 type QueryResult<T = any> = { data: T | null; error: QueryError | null; count?: number | null };
 type Filter = {
-  op: "eq" | "neq" | "gte" | "lte" | "lt" | "gt" | "in";
+  op: "eq" | "neq" | "gte" | "lte" | "lt" | "gt" | "in" | "is";
   column: string;
   value: unknown;
 };
@@ -32,6 +32,7 @@ type AppDbQuery<T = any> = PromiseLike<QueryResult<T>> & {
   lt(column: string, value: unknown): AppDbQuery<T>;
   gt(column: string, value: unknown): AppDbQuery<T>;
   in(column: string, value: unknown[]): AppDbQuery<T>;
+  is(column: string, value: null | boolean): AppDbQuery<T>;
   order(column: string, options?: { ascending?: boolean }): AppDbQuery<T>;
   limit(value: number): AppDbQuery<T>;
   single(): AppDbQuery<T>;
@@ -142,6 +143,11 @@ class PostgresQuery implements PromiseLike<QueryResult> {
 
   in(column: string, value: unknown[]) {
     this.filters.push({ op: "in", column, value });
+    return this;
+  }
+
+  is(column: string, value: null | boolean) {
+    this.filters.push({ op: "is", column, value });
     return this;
   }
 

@@ -110,7 +110,7 @@ function OrderTicketPage() {
       if (error) throw error;
       const [{ data: items }, { data: taxes }, { data: payments }, { data: profile }] =
         await Promise.all([
-          supabase.from("order_items").select("*").eq("order_id", orderId),
+          supabase.from("order_items").select("*").eq("order_id", orderId).is("voided_at", null),
           supabase.from("order_taxes").select("*").eq("order_id", orderId),
           supabase.from("payments").select("*").eq("order_id", orderId).order("paid_at"),
           order.created_by
@@ -119,7 +119,7 @@ function OrderTicketPage() {
         ]);
       return {
         order: order as OrderRow,
-        items: ((items ?? []) as OrderItemRow[]).filter((item) => item.voided_at == null),
+        items: (items ?? []) as OrderItemRow[],
         taxes: (taxes ?? []) as OrderTaxRow[],
         payments: (payments ?? []) as PaymentRow[],
         cashier: profile?.full_name ?? null,

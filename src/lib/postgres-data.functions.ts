@@ -290,7 +290,7 @@ const RPC_POLICIES: Record<string, readonly AppPermission[]> = {
 };
 
 const FilterSchema = z.object({
-  op: z.enum(["eq", "neq", "gte", "lte", "lt", "gt", "in"]),
+  op: z.enum(["eq", "neq", "gte", "lte", "lt", "gt", "in", "is"]),
   column: z.string(),
   value: z.unknown(),
 });
@@ -3720,6 +3720,12 @@ function buildWhere(filters: Array<z.infer<typeof FilterSchema>>, offset: number
         return `$${offset + params.length}`;
       });
       return `${ident(filter.column)} in (${placeholders.join(", ")})`;
+    }
+    if (filter.op === "is") {
+      if (filter.value === null) return `${ident(filter.column)} is null`;
+      if (filter.value === true) return `${ident(filter.column)} is true`;
+      if (filter.value === false) return `${ident(filter.column)} is false`;
+      throw new Error("The is filter only supports null or boolean values.");
     }
     params.push(normalizeValue(filter.value));
     const placeholder = `$${offset + params.length}`;
