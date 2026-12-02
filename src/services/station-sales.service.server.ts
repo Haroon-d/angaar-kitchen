@@ -1,4 +1,4 @@
-import { and, eq, gte, lt, sql } from "drizzle-orm";
+import { and, eq, gte, isNull, lt, sql } from "drizzle-orm";
 import { db } from "@/db/client.server";
 import { orderItems, orders } from "@/db/schema";
 import { MANAGER_ROLES, requireBranchRole } from "@/services/authorization.service.server";
@@ -52,6 +52,7 @@ export async function getStationSales(input: {
       and(
         eq(orders.branchId, input.branchId),
         eq(orders.status, "completed"),
+        isNull(orderItems.voidedAt),
         gte(orders.createdAt, new Date(input.startAt)),
         lt(orders.createdAt, new Date(input.endAt)),
       ),

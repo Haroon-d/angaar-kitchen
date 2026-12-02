@@ -341,7 +341,7 @@ function POSPage() {
 
       const itemsRequest = supabase
         .from("order_items")
-        .select("item_id, name_snapshot, unit_price, qty, notes")
+        .select("item_id, name_snapshot, unit_price, qty, notes, voided_at")
         .eq("order_id", editOrderId!);
 
       const [{ data: order, error }, { data: items, error: itemsError }] = await Promise.all([
@@ -353,7 +353,9 @@ function POSPage() {
 
       return {
         order: order as EditableOrder,
-        items: (items ?? []) as EditableOrderItem[],
+        items: ((items ?? []) as (EditableOrderItem & { voided_at?: string | null })[]).filter(
+          (item) => item.voided_at == null,
+        ),
       };
     },
   });

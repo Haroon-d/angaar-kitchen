@@ -978,7 +978,7 @@ async function selectInventoryMenuPerformance(input: z.infer<typeof SelectSchema
         coalesce(sum(oi.line_subtotal::numeric), 0)::numeric as revenue
       from order_items oi
       join orders o on o.id = oi.order_id
-      where ${salesWhere.join(" and ")}
+      where oi.voided_at is null and ${salesWhere.join(" and ")}
       group by oi.item_id
     )
     select
@@ -2681,7 +2681,12 @@ async function updatePosOrder(args: Record<string, unknown>, actorId: string) {
       "Order edited - previous recipe restored",
     );
     await client.query("delete from order_taxes where order_id = $1", [orderId]);
-    await client.query("delete from order_items where order_id = $1", [orderId]);
+    await client.query(
+      `update order_items
+       set voided_at = now(), void_reason = 'Replaced during unpaid order edit'
+       where order_id = $1 and voided_at is null`,
+      [orderId],
+    );
     await client.query("delete from coupon_redemptions where order_id = $1", [orderId]);
     const previousCustomerId = previousOrder.customer_id ? String(previousOrder.customer_id) : null;
     const branch = await getBranchForOrder(client, previousOrder.branch_id);
@@ -2939,7 +2944,7 @@ async function deductOrderInventory(
             sum(ir.quantity::numeric * oi.qty::numeric) as quantity
      from order_items oi
      join inventory_recipes ir on ir.menu_item_id = oi.item_id
-     where oi.order_id = $1
+     where oi.order_id = $1 and oi.voided_at is null
      group by oi.id, ir.inventory_item_id
      order by oi.id, ir.inventory_item_id`,
     [input.orderId],

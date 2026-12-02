@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, isNotNull, lt, lte, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import { db } from "@/db/client.server";
 import { getTrendGranularity } from "@/lib/dashboard-trends";
 import {
@@ -61,6 +61,7 @@ export async function getDashboardSummary(input: {
     })
     .from(inventoryMovements)
     .innerJoin(orders, eq(orders.id, inventoryMovements.relatedOrderId))
+    .leftJoin(orderItems, eq(orderItems.id, inventoryMovements.relatedOrderItemId))
     .leftJoin(
       inventoryFifoConsumptions,
       eq(inventoryFifoConsumptions.movementId, inventoryMovements.id),
@@ -69,6 +70,7 @@ export async function getDashboardSummary(input: {
       and(
         eq(inventoryMovements.branchId, input.branchId),
         eq(inventoryMovements.movementType, "sale"),
+        or(isNull(inventoryMovements.relatedOrderItemId), isNull(orderItems.voidedAt)),
         eq(orders.branchId, input.branchId),
         eq(orders.status, "completed"),
         gte(orders.createdAt, new Date(input.startAt)),
@@ -134,6 +136,7 @@ export async function getDashboardSummary(input: {
         .where(and(
           eq(orders.branchId, input.branchId),
           eq(orders.status, "completed"),
+          isNull(orderItems.voidedAt),
           gte(orders.createdAt, new Date(input.startAt)),
           lt(orders.createdAt, new Date(input.endAt)),
         ))
@@ -152,6 +155,7 @@ export async function getDashboardSummary(input: {
         .where(and(
           eq(orders.branchId, input.branchId),
           eq(orders.status, "completed"),
+          isNull(orderItems.voidedAt),
           gte(orders.createdAt, new Date(input.startAt)),
           lt(orders.createdAt, new Date(input.endAt)),
         ))
@@ -415,6 +419,7 @@ async function getItemUsage(branchId: string, startAt: string, endAt: string) {
     .where(
       and(
         eq(orders.branchId, branchId),
+        isNull(orderItems.voidedAt),
         gte(orders.createdAt, new Date(startAt)),
         lt(orders.createdAt, new Date(endAt)),
       ),

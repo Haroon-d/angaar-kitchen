@@ -480,6 +480,8 @@ export type Database = {
           order_id: string;
           qty: number;
           station_snapshot: string | null;
+          voided_at: string | null;
+          void_reason: string | null;
           unit_price: number;
           variant_id: string | null;
           variant_snapshot: string | null;
@@ -494,6 +496,8 @@ export type Database = {
           order_id: string;
           qty: number;
           station_snapshot?: string | null;
+          voided_at?: string | null;
+          void_reason?: string | null;
           unit_price: number;
           variant_id?: string | null;
           variant_snapshot?: string | null;
@@ -508,6 +512,8 @@ export type Database = {
           order_id?: string;
           qty?: number;
           station_snapshot?: string | null;
+          voided_at?: string | null;
+          void_reason?: string | null;
           unit_price?: number;
           variant_id?: string | null;
           variant_snapshot?: string | null;

@@ -118,6 +118,7 @@ export async function lookupCustomerForSelfService(input: {
           from order_items oi
           join menu_items mi on mi.id = oi.item_id
           where oi.order_id = $1
+            and oi.voided_at is null
             and mi.branch_id = $2
             and mi.is_available = true
           order by oi.id

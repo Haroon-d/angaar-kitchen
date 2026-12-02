@@ -119,7 +119,7 @@ function OrderTicketPage() {
         ]);
       return {
         order: order as OrderRow,
-        items: (items ?? []) as OrderItemRow[],
+        items: ((items ?? []) as OrderItemRow[]).filter((item) => item.voided_at == null),
         taxes: (taxes ?? []) as OrderTaxRow[],
         payments: (payments ?? []) as PaymentRow[],
         cashier: profile?.full_name ?? null,

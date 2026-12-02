@@ -844,6 +844,8 @@ export const orderItems = pgTable(
     stationIdSnapshot: uuid("station_id_snapshot"),
     stationNameSnapshot: text("station_name_snapshot"),
     notes: text("notes"),
+    voidedAt: timestamp("voided_at", { withTimezone: true }),
+    voidReason: text("void_reason"),
   },
   (table) => [
     check(
@@ -851,6 +853,9 @@ export const orderItems = pgTable(
       sql`${table.stationSnapshot} is null or ${table.stationSnapshot} in ('bbq', 'bread', 'kitchen', 'unassigned')`,
     ),
     index("order_items_order_idx").on(table.orderId),
+    index("order_items_active_order_idx")
+      .on(table.orderId, table.id)
+      .where(sql`${table.voidedAt} is null`),
   ],
 );
 

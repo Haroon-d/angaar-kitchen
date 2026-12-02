@@ -176,6 +176,13 @@
       "when": 1795900000002,
       "tag": "0024_uncategorized_menu_items",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1796256000000,
+      "tag": "0025_preserve_edited_order_items",
+      "breakpoints": true
     }
   ]
 }
